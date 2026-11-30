@@ -141,6 +141,7 @@ rive::rcp<rive::ore::Buffer> OreContextRHI::makeBuffer(
       bd.Usage |= EBufferUsageFlags::SourceCopy;
       break;
     case rive::ore::BufferUsage::storage:
+    case rive::ore::BufferUsage::indirect:
       RIVE_UNREACHABLE();
   }
 
