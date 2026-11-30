@@ -2,7 +2,7 @@ name: Build Unreal Plugin Source Release (Pre-built runtime binaries for GH and 
 
 on:
   schedule:
-    - cron: "0 15 * * 6"
+    - cron: "0 8 * * *"
   workflow_dispatch:
     inputs:
       pluginTag:
@@ -20,9 +20,8 @@ concurrency:
 env:
   RUNTIME_REF: ${{ inputs.riveTag || 'main' }}
   PLUGIN_REF:  ${{ inputs.pluginTag || 'main' }}
-  VERSION_NAME: ${{ inputs.pluginTag || 'weekly' }}
-  WEEKLY_INFIX: -weekly_
-  RELEASE_TITLE: Latest Weekly Release
+  VERSION_NAME: ${{ inputs.pluginTag || 'nightly' }}
+  NIGHTLY_INFIX: -nightly_
 
 jobs:
   pre-run:
@@ -46,16 +45,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          BASE_VERSION=$(gh release list -R rive-app/rive-unreal --json tagName,isPrerelease,publishedAt --jq \
-            '[.[] | select(.isPrerelease == false)] | sort_by(.publishedAt) | last | .tagName // empty')
+          # Page through every release: nightlies outnumber stable releases,
+          # so the newest stable one can sit well past the first page.
+          BASE_VERSION=$(gh api --paginate --slurp 'repos/rive-app/rive-unreal/releases?per_page=100' | jq -r \
+            'add | map(select(.prerelease == false and .draft == false)) | sort_by(.published_at) | last | .tag_name // empty')
           if [ -z "$BASE_VERSION" ]; then
-            echo "::error::Could not find a published, non-prerelease release on rive-app/rive-unreal to base the weekly tag on."
+            echo "::error::Could not find a published, non-prerelease release on rive-app/rive-unreal to base the nightly tag on."
             exit 1
           fi
-          echo "Basing this weekly release on the latest published release: $BASE_VERSION"
+          echo "Basing this nightly release on the latest published release: $BASE_VERSION"
           echo "version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: "Reuse today's weekly release refs, if this is a same-day retry"
+      - name: "Reuse today's nightly release refs, if this is a same-day retry"
         id: reuse
         if: ${{ github.event_name == 'schedule' }}
         env:
@@ -63,9 +64,9 @@ jobs:
           BASE_VERSION: ${{ steps.base_version.outputs.version }}
         run: |
           DATE="$(date -u +%Y_%m_%d)"
-          TAG="${BASE_VERSION}${WEEKLY_INFIX}${DATE}"
+          TAG="${BASE_VERSION}${NIGHTLY_INFIX}${DATE}"
           BODY=$(gh release view "$TAG" -R rive-app/rive-unreal --json body --jq '.body' 2>/dev/null || true)
-          REFS_JSON=$(printf '%s' "$BODY" | grep -o '<!-- weekly-release-refs: .*-->' | sed -E 's/<!-- weekly-release-refs: (.*) -->/\1/')
+          REFS_JSON=$(printf '%s' "$BODY" | grep -o '<!-- nightly-release-refs: .*-->' | sed -E 's/<!-- nightly-release-refs: (.*) -->/\1/')
           if [ -n "$REFS_JSON" ]; then
             echo "Same-day retry detected for $TAG; reusing its recorded refs instead of re-resolving main."
             echo "plugin_ref=$(printf '%s' "$REFS_JSON" | jq -r '.pluginSha')" >> "$GITHUB_OUTPUT"
@@ -278,6 +279,7 @@ jobs:
     needs: [pre-run,build-runtime-win64,build-runtime-macos,build-runtime-linux_ue5_6,build-runtime-android,build-runtime-ios,check-runtime-builds]
     outputs:
       sourcePackageId: ${{ steps.create-source-package.outputs.SourceArtifact }}
+      debugPackageIds: ${{ steps.create-source-package.outputs.DebugArtifacts }}
     steps:
       - uses: $/.github/actions/create-source-packages
         name: Create Source Packages (GH)
@@ -300,6 +302,7 @@ jobs:
     needs: [pre-run,build-runtime-win64,build-runtime-macos,build-runtime-linux_ue5_7,build-runtime-android,build-runtime-ios,check-runtime-builds]
     outputs:
       sourcePackageId: ${{ steps.create-source-package.outputs.SourceArtifact }}
+      debugPackageIds: ${{ steps.create-source-package.outputs.DebugArtifacts }}
     steps:
       - uses: $/.github/actions/create-source-packages
         name: Create Source Packages (GH)
@@ -314,6 +317,9 @@ jobs:
           BUILD_ANDROID: ${{ needs.build-runtime-android.outputs.builtRuntime }}
           BUILD_IOS: ${{ needs.build-runtime-ios.outputs.builtRuntime }}
           UE_VERSION: "5.7"
+          # Only Linux debug libraries differ per UE version; the 5.6 package
+          # uploads the shared Win64, Mac, Android and iOS ones.
+          DEBUG_PLATFORMS: "Linux"
           GH_TOKEN: ${{ secrets.COUNT_RELEASES_TOKEN }}
 
 
@@ -323,6 +329,7 @@ jobs:
     needs: [pre-run,build-runtime-win64,build-runtime-macos,build-runtime-linux_ue5_8,build-runtime-android,build-runtime-ios,check-runtime-builds]
     outputs:
       sourcePackageId: ${{ steps.create-source-package.outputs.SourceArtifact }}
+      debugPackageIds: ${{ steps.create-source-package.outputs.DebugArtifacts }}
     steps:
       - uses: $/.github/actions/create-source-packages
         name: Create Source Packages (GH)
@@ -337,32 +344,59 @@ jobs:
           BUILD_ANDROID: ${{ needs.build-runtime-android.outputs.builtRuntime }}
           BUILD_IOS: ${{ needs.build-runtime-ios.outputs.builtRuntime }}
           UE_VERSION: "5.8"
+          # Only Linux debug libraries differ per UE version; the 5.6 package
+          # uploads the shared Win64, Mac, Android and iOS ones.
+          DEBUG_PLATFORMS: "Linux"
           GH_TOKEN: ${{ secrets.COUNT_RELEASES_TOKEN }}
 
 
-  update-weekly-release:
+  update-nightly-release:
     runs-on: [self-hosted, Linux]
     permissions:
       contents: write
     if: ${{ always() && github.event_name == 'schedule' && needs.pre-run.result == 'success' && needs.assemble-gh-package_ue_5_6.result == 'success' && needs.assemble-gh-package_ue_5_7.result == 'success' && needs.assemble-gh-package_ue_5_8.result == 'success' }}
     needs: [pre-run,assemble-gh-package_ue_5_6,assemble-gh-package_ue_5_7,assemble-gh-package_ue_5_8]
     steps:
+      # One release package per Linux-supported UE version, plus a debug
+      # libraries overlay per platform that built: Linux once per UE version,
+      # every other platform once in total.
+      - name: Build artifact id list
+        id: artifact_ids
+        env:
+          RELEASE_IDS: ${{ needs.assemble-gh-package_ue_5_6.outputs.sourcePackageId }},${{ needs.assemble-gh-package_ue_5_7.outputs.sourcePackageId }},${{ needs.assemble-gh-package_ue_5_8.outputs.sourcePackageId }}
+          DEBUG_IDS: ${{ needs.assemble-gh-package_ue_5_6.outputs.debugPackageIds }},${{ needs.assemble-gh-package_ue_5_7.outputs.debugPackageIds }},${{ needs.assemble-gh-package_ue_5_8.outputs.debugPackageIds }}
+        run: |
+          IFS=, read -ra release <<< "$RELEASE_IDS"
+          IFS=, read -ra debug <<< "$DEBUG_IDS"
+          ids=""
+          count=0
+          for id in "${release[@]}" "${debug[@]}"; do
+            [ -n "$id" ] || continue
+            ids="${ids:+$ids,}$id"
+            count=$((count + 1))
+          done
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v8
         name: Download Binaries
         continue-on-error: true
         with:
           path: downloaded
-          artifact-ids: ${{ needs.assemble-gh-package_ue_5_6.outputs.sourcePackageId }},${{ needs.assemble-gh-package_ue_5_7.outputs.sourcePackageId }},${{ needs.assemble-gh-package_ue_5_8.outputs.sourcePackageId }} 
+          artifact-ids: ${{ steps.artifact_ids.outputs.ids }}
           skip-decompress: true
 
-      # The zip names aren't known ahead of time, so find them. Three are
-      # expected: one GH source package per Linux-supported UE version.
+      # The zip names aren't known ahead of time, so find them. Expect every
+      # artifact listed above, three of them release packages.
       - name: Locate zips
         id: zip
+        env:
+          EXPECTED: ${{ steps.artifact_ids.outputs.count }}
         run: |
           mapfile -t zips < <(find downloaded -type f -iname '*.zip' -exec realpath {} + | sort)
-          if [ "${#zips[@]}" -ne 3 ]; then
-            echo "::error::Expected exactly three .zips in the downloaded artifact, found ${#zips[@]}"
+          release_count=$(printf '%s\n' "${zips[@]}" | grep -c -- '-release\.zip$' || true)
+          if [ "${#zips[@]}" -ne "$EXPECTED" ] || [ "$release_count" -ne 3 ]; then
+            echo "::error::Expected $EXPECTED .zips (3 release packages), found ${#zips[@]} ($release_count release packages)"
             find downloaded -type f -exec realpath {} +
             exit 1
           fi
@@ -390,9 +424,10 @@ jobs:
         run: |
           DATE="$(date -u +%Y_%m_%d)"
           echo "date=$DATE" >> "$GITHUB_OUTPUT"
-          echo "tag=${BASE_VERSION}${WEEKLY_INFIX}${DATE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${BASE_VERSION}${NIGHTLY_INFIX}${DATE}" >> "$GITHUB_OUTPUT"
+          echo "title=Nightly Release ${DATE//_/-}" >> "$GITHUB_OUTPUT"
 
-      - name: Find previous weekly release
+      - name: Find previous nightly release
         id: prev
         env:
           GH_TOKEN: ${{ github.token }}
@@ -402,10 +437,11 @@ jobs:
             '[.[] | select(.isPrerelease == true)] | sort_by(.publishedAt) | last | .tagName // empty')
           echo "tag=$PREV_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Create or update "Latest Weekly Release"
+      - name: Create or update the nightly release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.vars.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.vars.outputs.title }}
           DATE: ${{ steps.vars.outputs.date }}
           ZIP_PATHS: ${{ steps.zip.outputs.paths }}
           PREV_TAG: ${{ steps.prev.outputs.tag }}
@@ -414,9 +450,13 @@ jobs:
         run: |
           cd RiveUnreal
           mapfile -t ZIPS <<< "$ZIP_PATHS"
-          REFS_MARKER="<!-- weekly-release-refs: {\"pluginSha\":\"${PLUGIN_SHA}\",\"runtimeSha\":\"${RUNTIME_SHA}\"} -->"
+          REFS_MARKER="<!-- nightly-release-refs: {\"pluginSha\":\"${PLUGIN_SHA}\",\"runtimeSha\":\"${RUNTIME_SHA}\"} -->"
           MANUAL_NOTES="${REFS_MARKER}
-          Weekly release built from ${PLUGIN_SHA} on ${DATE}."
+          Nightly release built from ${PLUGIN_SHA} on ${DATE}.
+
+          Each UE version has a \`-release\` zip: the full plugin with release runtime libraries for every platform. The \`-debug-<Platform>\` zips hold only that platform's debug runtime libraries (\`*_d\`); extract the ones you need over the release package if you build Debug with the debug CRT.
+
+          The Win64, Mac, Android and IOS debug zips work with every UE version, so each is published once. Linux libraries are built with each engine's own toolchain, so there is a \`-UE<version>-debug-Linux\` zip per UE version; use the one that matches your engine."
 
           NOTES_FLAGS=(--notes "$MANUAL_NOTES" --generate-notes)
           if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
@@ -459,8 +499,8 @@ jobs:
               --prerelease
           fi
 
-      - name: Delete old weekly release(s)
-        # Disabled for now: we're keeping every weekly release instead of
+      - name: Delete old nightly release(s)
+        # Disabled for now: we're keeping every nightly release instead of
         # pruning old ones. The logic below is kept up to date so this can
         # be re-enabled later just by removing this condition.
         if: false
@@ -468,10 +508,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           KEEP: 10
         run: |
-          # Keep the newest $KEEP weekly (prerelease) releases by publish
+          # Keep the newest $KEEP nightly (prerelease) releases by publish
           # time (accounting for the one this run is about to create),
           # delete the rest. Tags are intentionally left in place so old
-          # weekly builds stay reproducible/referenceable.
+          # nightly builds stay reproducible/referenceable.
           cd RiveUnreal
           gh release list --limit 200 --json tagName,isPrerelease,publishedAt --jq \
             '[.[] | select(.isPrerelease == true)] | sort_by(.publishedAt) | reverse | .[(env.KEEP | tonumber):] | .[].tagName' |

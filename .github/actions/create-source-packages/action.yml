@@ -49,11 +49,18 @@ inputs:
     description: 'FAB url that needs to be written into the uplugin'
     required: false
     default: ''
+  DEBUG_PLATFORMS:
+    description: 'Space-separated platforms to upload debug library packages for (GH only). Debug libraries are removed from the source package for every platform either way.'
+    required: false
+    default: 'Win64 Mac Linux Android IOS'
 
 outputs:
   SourceArtifact: # id of output
-    description: 'ID of the source package artifact'
+    description: 'ID of the source package artifact (release runtime libraries only)'
     value: ${{ steps.artifact-upload-step-gh.outputs.artifact-id }}
+  DebugArtifacts:
+    description: 'Comma-separated IDs of the per-platform debug runtime library artifacts, each an overlay for the source package'
+    value: ${{ steps.debug-artifact-ids.outputs.ids }}
 
 
 runs:
@@ -64,8 +71,9 @@ runs:
       shell: bash
       run: |
         rm -rf RiveUnreal
+        rm -rf RiveUnreal-Debug
         rm -rf Runtime
-  
+
     - name: Build artifact id list
       id: artifact_ids
       shell: bash
@@ -186,12 +194,111 @@ runs:
         path: RiveUnreal
         retention-days: 1
 
+    # GH releases ship the debug (_d) runtime libraries in one zip per platform,
+    # laid out at the same plugin-relative paths, so each extracts over the
+    # release package. RiveLibrary.Build.cs only links them for Debug + debug CRT.
+    - name: Split Debug Runtime Libraries (GH)
+      if: inputs.PACKAGE_FOR_FAB == 'false'
+      id: split-debug
+      shell: bash
+      env:
+        DEBUG_PLATFORMS: ${{ inputs.DEBUG_PLATFORMS }}
+      run: |
+        rm -rf RiveUnreal-Debug
+        libs="Source/ThirdParty/RiveLibrary/Libraries"
+        total=0
+        for platform in Win64 Mac Linux Android IOS; do
+          [ -d "RiveUnreal/$libs/$platform" ] || continue
+          count=0
+          while IFS= read -r -d '' lib; do
+            rel="${lib#RiveUnreal/}"
+            mkdir -p "RiveUnreal-Debug/$platform/$(dirname "$rel")"
+            mv "$lib" "RiveUnreal-Debug/$platform/$rel"
+            count=$((count + 1))
+          done < <(find "RiveUnreal/$libs/$platform" -type f \( -name '*_d.lib' -o -name '*_d.a' -o -name '*_d.sim.a' \) -print0)
+          echo "Moved $count $platform debug runtime libraries into its debug package."
+          if [ "$count" -eq 0 ]; then
+            echo "::error::$platform has runtime libraries but no debug (*_d.*) ones under RiveUnreal/$libs/$platform."
+            exit 1
+          fi
+          if [[ " $DEBUG_PLATFORMS " == *" $platform "* ]]; then
+            echo "has_$platform=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Not uploading $platform debug libraries; another package ships them."
+          fi
+          total=$((total + count))
+        done
+        if [ "$total" -eq 0 ]; then
+          echo "::error::No debug runtime libraries (*_d.*) found under RiveUnreal/$libs."
+          exit 1
+        fi
+
     - name: Upload Source Package
       if: inputs.PACKAGE_FOR_FAB == 'false'
       uses: actions/upload-artifact@v4
       id: artifact-upload-step-gh
       with:
-        name: RiveUnreal-plugin_${{inputs.VERSION_NAME}}-rive_${{inputs.RUNTIME_REF}}-UE${{inputs.UE_VERSION}}
+        name: RiveUnreal-plugin_${{inputs.VERSION_NAME}}-rive_${{inputs.RUNTIME_REF}}-UE${{inputs.UE_VERSION}}-release
         path: RiveUnreal
         retention-days: 1
 
+    - name: Upload Debug Libraries Package (Win64)
+      if: inputs.PACKAGE_FOR_FAB == 'false' && steps.split-debug.outputs.has_Win64 == 'true'
+      uses: actions/upload-artifact@v4
+      id: artifact-upload-step-gh-debug-win64
+      with:
+        name: RiveUnreal-plugin_${{inputs.VERSION_NAME}}-rive_${{inputs.RUNTIME_REF}}-debug-Win64
+        path: RiveUnreal-Debug/Win64
+        if-no-files-found: error
+        retention-days: 1
+
+    - name: Upload Debug Libraries Package (Mac)
+      if: inputs.PACKAGE_FOR_FAB == 'false' && steps.split-debug.outputs.has_Mac == 'true'
+      uses: actions/upload-artifact@v4
+      id: artifact-upload-step-gh-debug-mac
+      with:
+        name: RiveUnreal-plugin_${{inputs.VERSION_NAME}}-rive_${{inputs.RUNTIME_REF}}-debug-Mac
+        path: RiveUnreal-Debug/Mac
+        if-no-files-found: error
+        retention-days: 1
+
+    - name: Upload Debug Libraries Package (Linux)
+      if: inputs.PACKAGE_FOR_FAB == 'false' && steps.split-debug.outputs.has_Linux == 'true'
+      uses: actions/upload-artifact@v4
+      id: artifact-upload-step-gh-debug-linux
+      with:
+        name: RiveUnreal-plugin_${{inputs.VERSION_NAME}}-rive_${{inputs.RUNTIME_REF}}-UE${{inputs.UE_VERSION}}-debug-Linux
+        path: RiveUnreal-Debug/Linux
+        if-no-files-found: error
+        retention-days: 1
+
+    - name: Upload Debug Libraries Package (Android)
+      if: inputs.PACKAGE_FOR_FAB == 'false' && steps.split-debug.outputs.has_Android == 'true'
+      uses: actions/upload-artifact@v4
+      id: artifact-upload-step-gh-debug-android
+      with:
+        name: RiveUnreal-plugin_${{inputs.VERSION_NAME}}-rive_${{inputs.RUNTIME_REF}}-debug-Android
+        path: RiveUnreal-Debug/Android
+        if-no-files-found: error
+        retention-days: 1
+
+    - name: Upload Debug Libraries Package (IOS)
+      if: inputs.PACKAGE_FOR_FAB == 'false' && steps.split-debug.outputs.has_IOS == 'true'
+      uses: actions/upload-artifact@v4
+      id: artifact-upload-step-gh-debug-ios
+      with:
+        name: RiveUnreal-plugin_${{inputs.VERSION_NAME}}-rive_${{inputs.RUNTIME_REF}}-debug-IOS
+        path: RiveUnreal-Debug/IOS
+        if-no-files-found: error
+        retention-days: 1
+
+    - name: Collect Debug Libraries Package IDs
+      if: inputs.PACKAGE_FOR_FAB == 'false'
+      id: debug-artifact-ids
+      shell: bash
+      run: |
+        ids=""
+        for id in "${{ steps.artifact-upload-step-gh-debug-win64.outputs.artifact-id }}" "${{ steps.artifact-upload-step-gh-debug-mac.outputs.artifact-id }}" "${{ steps.artifact-upload-step-gh-debug-linux.outputs.artifact-id }}" "${{ steps.artifact-upload-step-gh-debug-android.outputs.artifact-id }}" "${{ steps.artifact-upload-step-gh-debug-ios.outputs.artifact-id }}"; do
+          [ -n "$id" ] && ids="${ids:+$ids,}$id"
+        done
+        echo "ids=$ids" >> "$GITHUB_OUTPUT"
