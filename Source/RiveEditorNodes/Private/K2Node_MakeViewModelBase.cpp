@@ -180,7 +180,13 @@ void UK2Node_MakeViewModelBase::ReallocatePinsDuringReconstruction(
   }
   if (OldViewModelSourcePin)
   {
-    auto Object = OldViewModelSourcePin->PinType.PinSubCategoryObject.Get();
+    UObject* Object = IsValid(SelectedRiveFile)
+                          ? FindViewModelSourceEnum(SelectedRiveFile)
+                          : nullptr;
+    if (Object == nullptr)
+    {
+      Object = OldViewModelSourcePin->PinType.PinSubCategoryObject.Get();
+    }
     auto NewPin = CreatePin(
         EGPD_Input,
         UEdGraphSchema_K2::PC_Byte,

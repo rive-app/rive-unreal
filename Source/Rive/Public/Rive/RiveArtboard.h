@@ -319,6 +319,11 @@ public:
   UFUNCTION(BlueprintPure, BlueprintCallable, Category = "Rive")
   URiveViewModel* GetBoundViewModel() const { return BoundViewModel; }
 
+  bool IsStateMachineSettled() const
+  {
+    return StateMachine.IsValid() && StateMachine->IsStateMachineSettled();
+  }
+
 #if WITH_EDITORONLY_DATA
   void StateMachinesListed(std::vector<std::string> Names);
   void DefaultViewModelInfoReceived(
@@ -381,6 +386,7 @@ private:
 
   UPROPERTY(Transient)
   TObjectPtr<URiveViewModel> BoundViewModel;
+  FDelegateHandle BoundViewModelChangedHandle;
 
 #if WITH_EDITORONLY_DATA
   void BroadcastHasDataIfReady()

@@ -3,6 +3,8 @@
 #include "RiveFileFactory.h"
 
 #include "RiveBlueprintGeneration.h"
+#include "RiveViewModelMigration.h"
+#include "RiveViewModelSchemaGeneration.h"
 
 #include "Editor/EditorEngine.h"
 #include "IRiveRendererModule.h"
@@ -30,8 +32,61 @@
 #include "K2Node_FunctionEntry.h"
 #include "FileHelpers.h"
 #include "Misc/EngineVersionComparison.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 extern UNREALED_API class UEditorEngine* GEditor;
+
+static void GenerateViewModelTypes(URiveFile* RiveFile)
+{
+  if (FRiveViewModelSchemaGeneration::IsEnabled() &&
+      !FRiveViewModelMigration::HasLegacyClasses(RiveFile))
+  {
+    FRiveViewModelSchemaGeneration::GenerateForFile(RiveFile);
+    return;
+  }
+  FRiveBlueprintGeneration::GenerateForFile(
+      RiveFile,
+      RiveUtils::GetPackagePathForFile(RiveFile),
+      true);
+}
+
+// A converted file's legacy folder is redirected, so a legacy import would
+// produce Blueprints nothing can use. See "View model migration" in
+// Plugins/Rive/docs/architecture.md.
+static bool RefuseLegacyImport(const FString& Name)
+{
+  const FString Folder = RiveUtils::GetPackagePathForFileName(Name);
+  if (FRiveViewModelSchemaGeneration::IsEnabled() ||
+      !FRiveViewModelMigration::IsFolderRedirected(Folder))
+  {
+    return false;
+  }
+  UE_LOG(
+      LogRiveEditor,
+      Error,
+      TEXT("Not importing %s with legacy view model Blueprints: it was "
+           "converted to view model schemas, and the project's "
+           "[CoreRedirects] redirect %s. Import it without "
+           "Rive.ViewModels.UseLegacyBlueprints, or remove those redirects "
+           "to use legacy Blueprints again."),
+      *Name,
+      *Folder);
+  FNotificationInfo Info(FText::Format(
+      NSLOCTEXT(
+          "RiveFileFactory",
+          "LegacyImportRedirected",
+          "{0} was converted to view model schemas, so it can't be imported "
+          "with legacy Blueprints. See the Output Log."),
+      FText::FromString(Name)));
+  Info.ExpireDuration = 8.f;
+  if (const TSharedPtr<SNotificationItem>
+          Item = FSlateNotificationManager::Get().AddNotification(Info))
+  {
+    Item->SetCompletionState(SNotificationItem::CS_Fail);
+  }
+  return true;
+}
 
 URiveFileFactory::URiveFileFactory(const FObjectInitializer& ObjectInitializer)
 {
@@ -105,6 +160,14 @@ UObject* URiveFileFactory::FactoryCreateFile(
     return nullptr;
   }
 
+  if (RefuseLegacyImport(InName.ToString()))
+  {
+    GEditor->GetEditorSubsystem<UImportSubsystem>()->BroadcastAssetPostImport(
+        this,
+        nullptr);
+    return nullptr;
+  }
+
   URiveFile* RiveFile = NewObject<URiveFile>(
       InParent,
       InClass,
@@ -138,10 +201,7 @@ UObject* URiveFileFactory::FactoryCreateFile(
         StrongThis->OnDataReadyHandleMap.Remove({RiveFile});
       }
     }
-    FRiveBlueprintGeneration::GenerateForFile(
-        RiveFile,
-        RiveUtils::GetPackagePathForFile(RiveFile),
-        true);
+    GenerateViewModelTypes(RiveFile);
   };
 
   if (RiveFile->GetHasData())
@@ -254,6 +314,11 @@ EReimportResult::Type URiveFileFactory::Reimport(UObject* Obj)
     return EReimportResult::Failed;
   }
 
+  if (RefuseLegacyImport(RiveFile->GetName()))
+  {
+    return EReimportResult::Failed;
+  }
+
   UE_LOG(
       LogRiveEditor,
       Display,
@@ -286,10 +351,7 @@ EReimportResult::Type URiveFileFactory::Reimport(UObject* Obj)
         StrongThis->OnDataReadyHandleMap.Remove({RiveFile});
       }
     }
-    FRiveBlueprintGeneration::GenerateForFile(
-        RiveFile,
-        RiveUtils::GetPackagePathForFile(RiveFile),
-        true);
+    GenerateViewModelTypes(RiveFile);
   };
 
   if (RiveFile->GetHasData())

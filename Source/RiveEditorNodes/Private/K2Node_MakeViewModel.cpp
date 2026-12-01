@@ -76,6 +76,12 @@ bool UK2Node_MakeViewModel::CheckForErrors(
   return Super::CheckForErrors(CompilerContext);
 }
 
+UEnum* UK2Node_MakeViewModel::FindViewModelSourceEnum(
+    const URiveFile* RiveFile) const
+{
+  return RiveFile->ViewModelEnum;
+}
+
 UEnum* UK2Node_MakeViewModel::GenerateViewModelSourceEnum(
     TObjectPtr<URiveFile> RiveFile)
 {

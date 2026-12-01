@@ -5,8 +5,6 @@
 #include "ContentBrowserMenuContexts.h"
 #include "EditorAssetLibrary.h"
 // #include "RiveFileAssetToolkit.h"
-#include "FileHelpers.h"
-#include "ObjectTools.h"
 #include "PackageTools.h"
 #include "RiveFileEditor.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -17,6 +15,11 @@
 #include "EditorFramework/AssetImportData.h"
 #include "Factories/RiveRenderTargetFactory.h"
 #include "Rive/RiveUtils.h"
+#include "RiveViewModelMigration.h"
+#include "SRiveViewModelMigrationDialog.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Misc/MessageDialog.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 #define LOCTEXT_NAMESPACE "URiveFile_AssetDefinitionDefault"
 
@@ -55,118 +58,135 @@ void ExecuteCreateRenderTarget(const FToolMenuContext& InContext)
   }
 }
 
-void CleanGeneratedFilesAndClasses(URiveFile* File)
+void DeleteConvertedLegacyAssets(URiveFile* File)
 {
-  if (!IsValid(File))
+  const TArray<FRiveViewModelMigration::FLegacyAsset>
+      Assets = FRiveViewModelMigration::FindConvertedLegacyAssets(File);
+  if (Assets.IsEmpty())
+  {
+    FMessageDialog::Open(
+        EAppMsgType::Ok,
+        FText::Format(
+            LOCTEXT(
+                "RiveFile_NoLegacyAssets",
+                "{0} has no legacy view model assets left to remove."),
+            FText::FromString(File->GetName())));
+    return;
+  }
+  TArray<FString> Names;
+  for (const FRiveViewModelMigration::FLegacyAsset& Asset : Assets)
+  {
+    Names.Add(Asset.Asset.GetLongPackageName());
+  }
+  if (FMessageDialog::Open(
+          EAppMsgType::OkCancel,
+          FText::Format(
+              LOCTEXT(
+                  "RiveFile_ConfirmDeleteLegacy",
+                  "Delete the legacy view model assets converted from {0}, "
+                  "and redirect their packages to the schemas in "
+                  "DefaultEngine.ini?\n\n{1}"),
+              FText::FromString(File->GetName()),
+              FText::FromString(FString::Join(Names, TEXT("\n"))))) !=
+      EAppReturnType::Ok)
+  {
+    return;
+  }
+  FString Error;
+  if (!FRiveViewModelMigration::DeleteLegacyAssets(Assets, FString(), Error))
   {
     UE_LOG(
         LogRiveEditor,
         Error,
-        TEXT("Unable to clean generated files and classes for the "
-             "RiveFile: it is invalid"));
-    return;
+        TEXT("Removing legacy view model assets did not finish: %s"),
+        *Error);
+    FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Error));
   }
-
-  const FScopedTransaction Transaction(NSLOCTEXT(
-      "RiveFileAssetActions",
-      "CleanFileGeneratedObjects",
-      "Clean File Generated Objects"));
-
-  TArray<FString> ViewModelNames;
-  // This is a map that allows for replacing references and deleting all
-  // objects of a type with the key being the "correct" asset to use in place
-  // of the deleted ones
-  using AssetReference = TPair<UObject*, TArray<UObject*>>;
-  TMap<FName, AssetReference> AssetMap;
-  for (auto& Definition : File->ViewModelDefinitions)
-  {
-    ViewModelNames.Add(Definition.Name);
-    AssetReference Reference;
-    Reference.Key = File->GetGeneratedClassForViewModel(*Definition.Name);
-    Reference.Value = {};
-    AssetMap.Add(*Definition.Name, Reference);
-  }
-
-  for (TObjectIterator<UBlueprint> It; It; ++It)
-  {
-    UBlueprint* GeneratedBlueprint = *It;
-    const FString ObjectName = GeneratedBlueprint->GetName();
-
-    if (ViewModelNames.Contains(ObjectName))
-    {
-      auto ReferenceEntry = AssetMap.Find(*ObjectName);
-      if (!ensure(ReferenceEntry))
-      {
-        UE_LOG(
-            LogRiveEditor,
-            Error,
-            TEXT("No asset map entry for: %s"),
-            *ObjectName);
-        continue;
-      }
-
-      // This is the good class, so we don't want to delete it.
-      if (ReferenceEntry->Key == GeneratedBlueprint->GeneratedClass)
-        continue;
-
-      ReferenceEntry->Value.Add(*It);
-    }
-  }
-
-  for (auto& AssetEntry : AssetMap)
-  {
-    if (AssetEntry.Value.Value.IsEmpty())
-      continue;
-    UE_LOG(
-        LogRiveEditor,
-        Verbose,
-        TEXT("Replacing references of view model blueprints of type %s"),
-        *AssetEntry.Key.ToString())
-    ObjectTools::ConsolidateObjects(
-        AssetEntry.Value.Key,
-        AssetEntry.Value.Value);
-  }
-
-  // 3. Ensure everything was Saved to disk.
-  const bool bPromptUserToSave = false;
-  const bool bSaveMapPackages = true;
-  const bool bSaveContentPackages = true;
-  const bool bFastSave = false;
-  const bool bNotifyNoPackagesSaved = false;
-  const bool bCanBeDeclined = false;
-  FEditorFileUtils::SaveDirtyPackages(
-      bPromptUserToSave,
-      bSaveMapPackages,
-      bSaveContentPackages,
-      bFastSave,
-      bNotifyNoPackagesSaved,
-      bCanBeDeclined);
 }
 
-void ExecuteCleanFileGeneratedObjects(const FToolMenuContext& InContext)
+bool HasConvertedLegacyAssets(
+    const UContentBrowserAssetContextMenuContext* Context)
+{
+  return Context->SelectedAssets.ContainsByPredicate(
+      &FRiveViewModelMigration::HasConvertedLegacyAssets);
+}
+
+void ExecuteCleanLegacyClasses(const FToolMenuContext& InContext)
+{
+  const UContentBrowserAssetContextMenuContext*
+      CBContext = UContentBrowserAssetContextMenuContext::FindContextWithAssets(
+          InContext);
+  for (const FAssetData& Asset : CBContext->SelectedAssets)
+  {
+    if (FRiveViewModelMigration::HasConvertedLegacyAssets(Asset))
+    {
+      if (URiveFile* RiveFile = Cast<URiveFile>(Asset.GetAsset()))
+      {
+        DeleteConvertedLegacyAssets(RiveFile);
+      }
+    }
+  }
+}
+
+void ExecuteConvertViewModels(const FToolMenuContext& InContext)
 {
   const UContentBrowserAssetContextMenuContext*
       CBContext = UContentBrowserAssetContextMenuContext::FindContextWithAssets(
           InContext);
 
-  TArray<URiveFile*> RiveFileObjects = CBContext
-                                           ->LoadSelectedObjects<URiveFile>();
-  for (URiveFile* RiveFile : RiveFileObjects)
+  TArray<URiveFile*> Files;
+  for (URiveFile* RiveFile : CBContext->LoadSelectedObjects<URiveFile>())
   {
-    if (IsValid(RiveFile))
+    if (FRiveViewModelMigration::HasLegacyClasses(RiveFile))
     {
-      if (!RiveFile->GetHasData())
-      {
-        UE_LOG(
-            LogRiveEditor,
-            Error,
-            TEXT("Unable to clean generated files and classes for "
-                 "the RiveFile: it has no data"));
-        continue;
-      }
-      CleanGeneratedFilesAndClasses(RiveFile);
+      Files.Add(RiveFile);
     }
   }
+  if (Files.IsEmpty())
+  {
+    FMessageDialog::Open(
+        EAppMsgType::Ok,
+        LOCTEXT(
+            "RiveFile_NothingToConvert",
+            "None of the selected files have view model Blueprints to "
+            "convert."));
+    return;
+  }
+
+  FRiveViewModelMigrationPlan Plan = FRiveViewModelMigration::MakePlan(Files);
+  FRiveViewModelMigration::FOptions Options;
+  if (!SRiveViewModelMigrationDialog::Show(Plan, Options))
+  {
+    return;
+  }
+
+  FString Error;
+  if (!FRiveViewModelMigration::Run(Plan, Options, Error))
+  {
+    UE_LOG(
+        LogRiveEditor,
+        Error,
+        TEXT("View model conversion did not finish: %s"),
+        *Error);
+    FMessageDialog::Open(
+        EAppMsgType::Ok,
+        FText::Format(
+            LOCTEXT(
+                "RiveFile_ConvertFailed",
+                "View model conversion did not finish: {0}"),
+            FText::FromString(Error)));
+    return;
+  }
+  FNotificationInfo Info(FText::Format(
+      LOCTEXT(
+          "RiveFile_Converted",
+          "Converted the view models of {0} file(s) to schemas. {1} trigger "
+          "call(s) need fixing by hand; see the Output Log."),
+      Plan.Files.Num(),
+      Plan.TriggerCalls.Num()));
+  Info.ExpireDuration = 8.f;
+  FSlateNotificationManager::Get().AddNotification(Info)->SetCompletionState(
+      SNotificationItem::CS_Success);
 }
 
 static FDelayedAutoRegisterHelper DelayedAutoRegister(
@@ -235,20 +255,44 @@ static FDelayedAutoRegisterHelper DelayedAutoRegister(
 
                         {
                           const TAttribute<FText> Label = LOCTEXT(
-                              "RiveFile_CleanGeneratedClasses",
-                              "Clean Generated Classes");
+                              "RiveFile_ConvertViewModels",
+                              "Convert View Models to Schemas");
                           const TAttribute<FText> ToolTip = LOCTEXT(
-                              "RiveFile_CleanGeneratedClassesTooltip",
-                              "Deletes all generated objects that no "
-                              "longer have a file association.");
+                              "RiveFile_ConvertViewModelsTooltip",
+                              "Replaces the file's generated view model "
+                              "Blueprints with view model schemas, and "
+                              "shows what will change first.");
+                          const FSlateIcon Icon = FSlateIcon(
+                              FAppStyle::GetAppStyleSetName(),
+                              "ClassIcon.Blueprint");
+                          const FToolMenuExecuteAction
+                              UIAction = FToolMenuExecuteAction::CreateStatic(
+                                  &ExecuteConvertViewModels);
+                          InSection.AddMenuEntry(
+                              "RiveFile_ConvertViewModels",
+                              Label,
+                              ToolTip,
+                              Icon,
+                              UIAction);
+                        }
+
+                        if (HasConvertedLegacyAssets(Context))
+                        {
+                          const TAttribute<FText> Label = LOCTEXT(
+                              "RiveFile_CleanLegacyClasses",
+                              "Clean Legacy Classes");
+                          const TAttribute<FText> ToolTip = LOCTEXT(
+                              "RiveFile_CleanLegacyClassesTooltip",
+                              "Deletes the legacy view model Blueprints "
+                              "this file was converted from.");
                           const FSlateIcon Icon = FSlateIcon(
                               FAppStyle::GetAppStyleSetName(),
                               "ClassIcon.Default");
                           const FToolMenuExecuteAction
                               UIAction = FToolMenuExecuteAction::CreateStatic(
-                                  &ExecuteCleanFileGeneratedObjects);
+                                  &ExecuteCleanLegacyClasses);
                           InSection.AddMenuEntry(
-                              "RiveFile_CleanGeneratedClasses",
+                              "RiveFile_CleanLegacyClasses",
                               Label,
                               ToolTip,
                               Icon,

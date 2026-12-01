@@ -41,7 +41,8 @@ public class RiveEditor : ModuleRules
                 "RHI",
                 "RenderCore",
                 "BlueprintGraph", 
-                "EditorScriptingUtilities"
+                "EditorScriptingUtilities",
+                "SourceControl"
             }
         );
 

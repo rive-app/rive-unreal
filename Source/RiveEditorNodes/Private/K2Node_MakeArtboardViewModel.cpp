@@ -83,6 +83,12 @@ bool UK2Node_MakeArtboardViewModel::CheckForErrors(
   return Super::CheckForErrors(CompilerContext);
 }
 
+UEnum* UK2Node_MakeArtboardViewModel::FindViewModelSourceEnum(
+    const URiveFile* RiveFile) const
+{
+  return RiveFile->ArtboardEnum;
+}
+
 UEnum* UK2Node_MakeArtboardViewModel::GenerateViewModelSourceEnum(
     TObjectPtr<URiveFile> RiveFile)
 {

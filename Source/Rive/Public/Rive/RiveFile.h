@@ -27,6 +27,7 @@ THIRD_PARTY_INCLUDES_END
 class URiveAsset;
 class URiveArtboard;
 class URiveViewModel;
+class URiveViewModelSchema;
 class UAssetImportData;
 class ITargetPlatform;
 struct FRiveCommandBuilder;
@@ -66,6 +67,10 @@ public:
   virtual void PostLoad() override;
   virtual void Serialize(FArchive& Ar) override;
 #if WITH_EDITOR
+  virtual bool Rename(
+      const TCHAR* NewName = nullptr,
+      UObject* NewOuter = nullptr,
+      ERenameFlags Flags = REN_None) override;
   // Compiles/gathers this file's Ore canvas shaders as bytecode at cook time
   // so a packaged build (which has no shader compiler) can build the RHI
   // shaders directly. See FRiveOreShaderHandler.
@@ -180,6 +185,9 @@ private:
   UPROPERTY(VisibleAnywhere, Category = "Rive|ViewModels")
   TMap<FName, FGeneratedClassEntry> GeneratedClassMap;
 
+  UPROPERTY(VisibleAnywhere, Category = "Rive|ViewModels")
+  TMap<FName, TObjectPtr<URiveViewModelSchema>> ViewModelSchemas;
+
   rive::FileHandle NativeFileHandle = RIVE_NULL_HANDLE;
 
 #if WITH_EDITORONLY_DATA
@@ -219,6 +227,15 @@ public:
   int32 GetViewModelCount() const { return ViewModelDefinitions.Num(); }
 
   UClass* GetGeneratedClassForViewModel(const FName& ViewModelName) const;
+
+  URiveViewModelSchema* GetViewModelSchema(const FName& ViewModelName) const;
+
+  const TMap<FName, TObjectPtr<URiveViewModelSchema>>& GetViewModelSchemas()
+      const
+  {
+    return ViewModelSchemas;
+  }
+
   // Creates a ViewModel Given the ViewModel name and Instance name
   UFUNCTION(BlueprintCallable, Category = "Rive|File")
   static URiveViewModel* CreateViewModelByName(
@@ -286,6 +303,16 @@ public:
   void RegisterGeneratedBlueprint(
       const FName& BlueprintName,
       UBlueprintGeneratedClass* GeneratedClass);
+  void RegisterViewModelSchema(
+      const FName& ViewModelName,
+      URiveViewModelSchema* Schema);
+  void UnregisterViewModelSchema(const FName& ViewModelName);
+  // View model Blueprints generated before schemas, keyed by view model name.
+  const TMap<FName, FGeneratedClassEntry>& GetLegacyViewModelClasses() const
+  {
+    return GeneratedClassMap;
+  }
+  void ClearLegacyViewModelClasses() { GeneratedClassMap.Empty(); }
   void GenerateViewModelEnum();
   void GenerateViewModelInstanceEnums(
       const FViewModelDefinition& ViewModelDefinition);

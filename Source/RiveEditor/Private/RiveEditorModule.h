@@ -19,6 +19,8 @@ private:
       IAssetTools& AssetTools,
       TSharedRef<IAssetTypeActions> Action);
 
+  void LoadAllViewModelSchemas();
+
   EAssetTypeCategories::Type RiveAssetCategory = EAssetTypeCategories::None;
 
   /** All created asset type actions.  Cached here so that we can unregister
@@ -27,4 +29,7 @@ private:
   TArray<TSharedPtr<IAssetTypeActions>> CreatedAssetTypeActions;
   TSharedPtr<SNotificationItem> RHINotification;
   FDelegateHandle OnBeginFrameHandle;
+  FDelegateHandle OnAssetLoadedHandle;
+  FDelegateHandle OnFilesLoadedHandle;
+  FDelegateHandle OnAssetAddedHandle;
 };

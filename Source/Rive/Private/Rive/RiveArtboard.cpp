@@ -276,9 +276,7 @@ void URiveArtboard::SetupStateMachine(
       return;
     }
 
-    StateMachine->BindViewModel(ViewModel);
-    BoundViewModel = ViewModel;
-    ViewModel->SetOwningArtboard(this);
+    SetViewModel(ViewModel);
   }
 }
 
@@ -365,12 +363,18 @@ void URiveArtboard::SetViewModel(URiveViewModel* RiveViewModelInstance)
     return;
   }
 
-  RiveViewModelInstance->SetOwningArtboard(this);
-
   if (StateMachine && StateMachine->IsValid())
   {
     StateMachine->BindViewModel(RiveViewModelInstance);
+    if (BoundViewModel)
+    {
+      BoundViewModel->OnViewModelChanged().Remove(BoundViewModelChangedHandle);
+    }
     BoundViewModel = RiveViewModelInstance;
+    BoundViewModelChangedHandle = RiveViewModelInstance->OnViewModelChanged()
+                                      .AddUObject(
+                                          this,
+                                          &URiveArtboard::UnsettleStateMachine);
   }
   else
   {

@@ -12,6 +12,8 @@
 #include "Rive/Assets/RiveFileAssetImporter.h"
 #include "Rive/Assets/RiveFileAssetLoader.h"
 #include "Rive/RiveViewModel.h"
+#include "Rive/RiveViewModelClass.h"
+#include "Rive/RiveViewModelSchema.h"
 #include "Rive/RiveArtboard.h"
 #include "Blueprint/UserWidget.h"
 #include "Rive/RiveUtils.h"
@@ -222,6 +224,45 @@ void URiveFile::BeginDestroy()
 
   Super::BeginDestroy();
 }
+
+#if WITH_EDITOR
+bool URiveFile::Rename(
+    const TCHAR* NewName,
+    UObject* NewOuter,
+    ERenameFlags Flags)
+{
+  const FString FileName = RiveUtils::SanitizeObjectName(
+      NewName != nullptr ? FString(NewName) : GetName());
+  UPackage* Package = GetOutermost();
+  const TPair<UEnum*, const TCHAR*> Enums[] = {
+      {ViewModelEnum, TEXT("EViewModelEnum_")},
+      {ArtboardEnum, TEXT("EArtboardEnum_")}};
+  for (const TPair<UEnum*, const TCHAR*>& Enum : Enums)
+  {
+    if (IsValid(Enum.Key) && Enum.Key->GetOuter() == Package &&
+        !RiveUtils::RenamePackageSibling(
+            Enum.Key,
+            Enum.Value + FileName,
+            NewOuter,
+            Flags))
+    {
+      return false;
+    }
+  }
+  if (!Super::Rename(NewName, NewOuter, Flags))
+  {
+    return false;
+  }
+#if WITH_EDITORONLY_DATA
+  if ((Flags & REN_Test) == 0 && GetHasData())
+  {
+    GenerateViewModelEnum();
+    GenerateArtboardEnum();
+  }
+#endif
+  return true;
+}
+#endif
 
 void URiveFile::PostLoad()
 {
@@ -1107,10 +1148,32 @@ void URiveFile::RegisterGeneratedBlueprint(
 {
   GeneratedClassMap.Add(BlueprintName, {GeneratedClass});
 }
+
+void URiveFile::RegisterViewModelSchema(
+    const FName& ViewModelName,
+    URiveViewModelSchema* Schema)
+{
+  ViewModelSchemas.Add(ViewModelName, Schema);
+}
+
+void URiveFile::UnregisterViewModelSchema(const FName& ViewModelName)
+{
+  ViewModelSchemas.Remove(ViewModelName);
+}
 #endif
+URiveViewModelSchema* URiveFile::GetViewModelSchema(
+    const FName& ViewModelName) const
+{
+  return ViewModelSchemas.FindRef(ViewModelName);
+}
+
 UClass* URiveFile::GetGeneratedClassForViewModel(
     const FName& ViewModelName) const
 {
+  if (const URiveViewModelSchema* Schema = GetViewModelSchema(ViewModelName))
+  {
+    return Schema->GetGeneratedClass();
+  }
   if (const auto GeneratedClass = GeneratedClassMap.Find(ViewModelName))
   {
     return GeneratedClass->Entry.LoadSynchronous();
@@ -1420,8 +1483,7 @@ void URiveFile::GenerateArtboardEnum()
     ArtboardEnum = NewObject<UEnum>(GetOuter(), *EnumName, RF_Public);
   }
   else
-    ViewModelEnum->SetFlags(
-        ViewModelEnum->GetFlags() | EObjectFlags::RF_Public);
+    ArtboardEnum->SetFlags(ArtboardEnum->GetFlags() | EObjectFlags::RF_Public);
 
   TArray<TPair<FName, int64>> EnumsValues;
 

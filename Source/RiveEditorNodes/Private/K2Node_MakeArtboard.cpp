@@ -151,7 +151,12 @@ void UK2Node_MakeArtboard::ReallocatePinsDuringReconstruction(
   }
   if (OldArtboardPin)
   {
-    auto Object = OldArtboardPin->PinType.PinSubCategoryObject.Get();
+    UObject* Object = IsValid(SelectedRiveFile) ? SelectedRiveFile->ArtboardEnum
+                                                : nullptr;
+    if (Object == nullptr)
+    {
+      Object = OldArtboardPin->PinType.PinSubCategoryObject.Get();
+    }
     auto NewPin = CreatePin(
         EGPD_Input,
         UEdGraphSchema_K2::PC_Byte,

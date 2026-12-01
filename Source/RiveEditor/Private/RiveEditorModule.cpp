@@ -2,7 +2,12 @@
 
 #include "RiveEditorModule.h"
 
+#include "Stats/RiveEditorStats.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
+#include "BlueprintActionDatabase.h"
+#include "Rive/RiveViewModelClass.h"
+#include "Rive/RiveViewModelSchema.h"
 #include "IRiveRendererModule.h"
 #include "ISettingsEditorModule.h"
 #include "ISettingsModule.h"
@@ -11,6 +16,7 @@
 #include "RiveFileDetailCustomization.h"
 #include "RiveFileAssetTypeActions.h"
 #include "RiveFileThumbnailRenderer.h"
+#include "RiveViewModelSchemaDetailCustomization.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Logs/RiveEditorLog.h"
 #include "Rive/RiveDescriptor.h"
@@ -24,8 +30,78 @@
 
 #define LOCTEXT_NAMESPACE "RiveEditorModule"
 
+// The action database only discovers classes that are loaded when it starts
+// or that it is told about, and schema classes load with their schema.
+static void RefreshSchemaClassActions(UObject* Asset)
+{
+  const URiveViewModelSchema* Schema = Cast<URiveViewModelSchema>(Asset);
+  FBlueprintActionDatabase* ActionDatabase = FBlueprintActionDatabase::TryGet();
+  if (Schema && Schema->GetGeneratedClass() && ActionDatabase)
+  {
+    ActionDatabase->RefreshClassActions(Schema->GetGeneratedClass());
+  }
+}
+
+static bool IsViewModelSchema(const FAssetData& Asset)
+{
+  return Asset.AssetClassPath ==
+         URiveViewModelSchema::StaticClass()->GetClassPathName();
+}
+
+static void LoadViewModelSchema(const FAssetData& Asset)
+{
+  if (IsViewModelSchema(Asset) &&
+      FindPackage(nullptr, *Asset.PackageName.ToString()) == nullptr)
+  {
+    LoadPackageAsync(Asset.PackageName.ToString());
+  }
+}
+
+void FRiveEditorModule::LoadAllViewModelSchemas()
+{
+  RIVE_EDITOR_SCOPE_COUNTER(
+      "FRiveEditorModule::LoadAllViewModelSchemas",
+      STAT_Rive_FRiveEditorModule_LoadAllViewModelSchemas);
+  IAssetRegistry& Registry = IAssetRegistry::GetChecked();
+  TArray<FAssetData> Assets;
+  Registry.GetAssetsByClass(
+      URiveViewModelSchema::StaticClass()->GetClassPathName(),
+      Assets);
+  for (const FAssetData& Asset : Assets)
+  {
+    LoadViewModelSchema(Asset);
+  }
+  UE_LOG(
+      LogRiveEditor,
+      Display,
+      TEXT("Loading %d Rive view model schemas"),
+      Assets.Num());
+  OnAssetAddedHandle = Registry.OnAssetAdded().AddStatic(&LoadViewModelSchema);
+}
+
 void FRiveEditorModule::StartupModule()
 {
+  OnAssetLoadedHandle = FCoreUObjectDelegates::OnAssetLoaded.AddStatic(
+      &RefreshSchemaClassActions);
+
+  if (!IsRunningCommandlet())
+  {
+    IAssetRegistry&
+        Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(
+                       "AssetRegistry")
+                       .Get();
+    if (Registry.IsLoadingAssets())
+    {
+      OnFilesLoadedHandle = Registry.OnFilesLoaded().AddRaw(
+          this,
+          &FRiveEditorModule::LoadAllViewModelSchemas);
+    }
+    else
+    {
+      LoadAllViewModelSchemas();
+    }
+  }
+
   UThumbnailManager::Get().RegisterCustomRenderer(
       URiveFile::StaticClass(),
       URiveFileThumbnailRenderer::StaticClass());
@@ -37,6 +113,10 @@ void FRiveEditorModule::StartupModule()
       URiveFile::StaticClass()->GetFName(),
       FOnGetDetailCustomizationInstance::CreateStatic(
           &FRiveFileDetailCustomization::MakeInstance));
+  PropertyModule.RegisterCustomClassLayout(
+      URiveViewModelSchema::StaticClass()->GetFName(),
+      FOnGetDetailCustomizationInstance::CreateStatic(
+          &FRiveViewModelSchemaDetailCustomization::MakeInstance));
   PropertyModule.RegisterCustomPropertyTypeLayout(
       FRiveDescriptor::StaticStruct()->GetFName(),
       FOnGetPropertyTypeCustomizationInstance::CreateStatic(
@@ -56,6 +136,13 @@ void FRiveEditorModule::StartupModule()
 
 void FRiveEditorModule::ShutdownModule()
 {
+  FCoreUObjectDelegates::OnAssetLoaded.Remove(OnAssetLoadedHandle);
+  if (IAssetRegistry* Registry = IAssetRegistry::Get())
+  {
+    Registry->OnFilesLoaded().Remove(OnFilesLoadedHandle);
+    Registry->OnAssetAdded().Remove(OnAssetAddedHandle);
+  }
+
   if (RHINotification)
   {
     RHINotification->SetExpireDuration(0.0f);
@@ -74,6 +161,8 @@ void FRiveEditorModule::ShutdownModule()
         FPropertyEditorModule>("PropertyEditor");
     PropertyModule.UnregisterCustomClassLayout(
         URiveFile::StaticClass()->GetFName());
+    PropertyModule.UnregisterCustomClassLayout(
+        URiveViewModelSchema::StaticClass()->GetFName());
     PropertyModule.UnregisterCustomPropertyTypeLayout(
         FRiveDescriptor::StaticStruct()->GetFName());
   }

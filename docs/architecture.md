@@ -235,6 +235,200 @@ checks for:
 is focused, and a navigation then leaves at once without trying the artboard.
 That costs at most one press.
 
+## View models
+
+TODO: schemas, generated classes, regeneration on reimport.
+
+### View model migration
+
+Before schemas, each view model was a generated Blueprint at
+`/Game/__RiveGenerated__/<File>/<ViewModel>`, with enums beside it as
+`E<Enum>`. `URiveFile::GeneratedClassMap` still lists them for files
+imported that way. "Convert View Models to Schemas" on a `.riv` asset moves
+such a file to schemas (`FRiveViewModelMigration`,
+`SRiveViewModelMigrationDialog`). Nothing converts on its own: the user picks
+the files and sees the plan first. Reimporting a file that still has legacy
+classes regenerates its legacy Blueprints even with schemas on, because
+schema classes beside them would have no redirects from the Blueprints that
+use the legacy ones.
+
+Generation, including reimport, keeps each schema where the file's
+registered schema already is, and each enum where those schemas' enum is.
+Without that, a reimport would regenerate renamed or moved schemas at the
+default path. An enum no schema uses has no record of its path, so it goes
+back to the default.
+
+Rive enum names are case-sensitive, but Unreal package and object names and
+`FString` map keys are not. A schema keeps its enums in an array searched
+case-sensitively (`URiveViewModelSchema::FindEnum`), the same way it keeps
+property names, and generation passes enums around in `TRiveNameMap`, a
+`TMap` with case-sensitive key functions. That can't be the schema's own
+storage, because UHT doesn't reflect a map with custom key functions. New
+enum packages are named after the enums that already have one, and a name
+that matches a taken package apart from case gets a `_1`, `_2` suffix, so
+`Mode` and `mode` become `E<File>_Mode` and `E<File>_mode_1`.
+
+A property names its enum only by name, and Rive exporters before #15891
+wrote built-in (system) enums with no name. One nameless enum is still
+unambiguous, so it generates as `E<File>_`. With two or more, nothing tells
+their properties apart, so generation skips every nameless enum, warns once
+per file, and leaves their properties out of the class. Re-exporting the
+file gives the enums their names.
+
+The plan lists:
+
+- each legacy class with the schema package it becomes;
+- each legacy enum with its new enum;
+- any property whose Unreal name changes;
+- the assets that reference the legacy packages, and the "Call `<trigger>`"
+  nodes among them;
+- the `[CoreRedirects]` lines that will be written.
+
+To build that list, the plan loads every referencing package.
+
+Converting first does everything that can fail, so a failure leaves the
+project untouched. Unreal has no transaction that covers files on disk, so
+the order is the only protection, and source control is the rollback.
+
+- It checks the plan and refuses to run during Play In Editor.
+- It checks out, or makes writable, every existing package it will save:
+  the files, the referencing assets, and any schemas it reuses.
+- It checks out, or makes writable, the ini file the redirects go in. The
+  redirects themselves are written only after the save (see step 3).
+
+Then it does three things.
+
+1. **Generates the schemas** the same way a normal import does. The dialog
+   picks a folder per file and an asset name per schema and enum. They
+   default to the file's folder and the names an import would use. Changing
+   either updates the plan and the redirect lines. Convert stays disabled
+   while a name is invalid, two items share a path, or another asset is in
+   the way.
+2. **Fixes what is loaded.** `FRiveViewModelSchemaGeneration::ReplaceTypes`
+   points every loaded object at the new classes and enums: Blueprint
+   nodes, pin types, variables, and the class default objects. It replaces
+   live view models the same way regeneration does, then recompiles the
+   dependent Blueprints. Objects inside the legacy packages are left alone,
+   so the old Blueprints stay valid while they exist.
+3. **Fixes what is on disk.** It registers the redirects for the current
+   session, so assets that were not loaded or not resaved still load, and
+   writes them to the project's `DefaultEngine.ini` once the save has
+   succeeded. A failed save writes nothing, so after a restart without
+   saving, the project still has its legacy classes. It saves every changed
+   package in one `FEditorFileUtils::PromptForCheckoutAndSave` call. That is
+   the editor's own save path, so new schemas are added to source control
+   when "Add New Files when Modified" is on. Generation saves through it
+   too, except when the editor is unattended (`-unattended`, or any
+   automation test). There `PromptForCheckoutAndSave` cancels any save not
+   already checked out, so generation uses
+   `UEditorLoadingAndSavingUtils::SavePackages`, which checks out and saves
+   without a dialog. If a save fails, the assets stay converted in memory and the
+   notification names them. With Delete chosen, the legacy assets are then
+   kept rather than deleted, so nothing is lost while the new assets exist
+   only in memory; Clean Legacy Classes removes them once they are saved.
+   For each class the redirects are:
+   - a `ClassRedirects` entry with `OverrideClassName` set to
+     `RiveViewModelClass`. Without the override, the linker rejects the
+     import, because it expects a `BlueprintGeneratedClass`.
+   - an `ObjectRedirects` entry for the class itself, for soft references
+     such as the file's own `TSoftClassPtr` to its legacy classes. A soft
+     path only looks up object and package redirects
+     (`FSoftObjectPath::FixupCoreRedirects`), never class redirects.
+   - an `ObjectRedirects` entry for the default object. The default object
+     sits beside the class rather than inside it, so the class redirect
+     does not move it.
+   - a `PropertyRedirects` entry for each renamed property.
+
+   Each enum gets an `EnumRedirects` entry, and an `ObjectRedirects` entry
+   for soft references. Enumerator short names are the Rive value names in
+   both layouts, so stored enum values carry over without value redirects.
+
+`PackageRedirects` are written only for legacy assets that have actually
+been deleted, after the delete. A Blueprint keeps a package-level import of
+each package it uses, and without the redirect, a deleted legacy package
+shows up as a load error. While the legacy assets are kept, a package
+redirect would make them impossible to open.
+
+A package redirect keeps the object's name, and every legacy asset is
+renamed, so on its own it would send `Hud.Hud_C` to a `Hud_C` in the new
+package that doesn't exist. The full-path object, class and enum redirects
+outrank it, because `FCoreRedirects` applies the closest match.
+
+Kept assets are removed later with "Clean Legacy Classes" on the file, and
+the dialog says so when Keep is chosen. It asks for confirmation, deletes
+the assets, then writes the package redirects for the ones that are gone
+(`FRiveViewModelMigration::DeleteLegacyAssets`). It finds them through the
+redirects themselves: `FCoreRedirects::FindPreviousNames` on each schema
+class and enum gives the legacy names, and those still on disk are the
+leftovers. That works wherever the legacy assets were generated. The menu
+entry only appears while a selected file has leftovers. For an unloaded
+file, `HasConvertedLegacyAssets` asks the same question through the asset
+registry, so opening the menu loads nothing. A leftover whose package is
+already redirected, for example because a teammate's ini arrived before
+its deletion did, cannot load, and nothing can reference it, so its file
+is deleted directly.
+
+The redirects also make a later legacy import of a converted file
+useless: the class redirects detach the new Blueprints from the file, and
+package redirects make them impossible to load. So with
+`Rive.ViewModels.UseLegacyBlueprints` on, the factory refuses to import or
+reimport a file whose `__RiveGenerated__` folder is already redirected
+(`FRiveViewModelMigration::IsFolderRedirected`). It checks before creating
+the asset, because the view model names only arrive asynchronously after
+the factory has returned; a refused import creates nothing and a refused
+reimport leaves the asset as it was. `FCoreRedirects` can't be asked about a
+folder, so the check loads the Engine config hierarchy from disk with
+`FConfigCacheIni::LoadLocalIniFile`, which parses every layer and drops
+comments, and matches each `[CoreRedirects]` `OldName` against the folder.
+`GConfig` can't be used: `FCoreRedirects::ReadRedirectsFromIni` removes the
+section once it has registered the redirects at startup. Reading from disk
+also sees redirects a conversion wrote earlier in the session. As a
+backstop for other callers, `GenerateForFile` refuses when any class, enum
+or package it would write is already redirected, and names the redirects
+in the log.
+
+Delete uses `ObjectTools::ForceDeleteObjects`. After `ReplaceTypes`, any
+reference left in memory is stale. `DeleteObjects` would sometimes refuse
+because of them, depending on what garbage collection had cleared.
+
+Triggers are not converted. Legacy triggers were Blueprint event dispatchers
+that a "Call" node could fire. Schema triggers are assignable but not
+callable, and are fired with their `Fire <trigger>` function. Bind and
+Assign nodes keep working, because both use the same one-parameter
+signature. Call nodes fail to compile and are reported for the user to
+replace.
+
+Tests: `RiveMigrate.*` in `RiveViewModelMigrationTests.cpp` runs as four
+editor processes: Save, then FailedSave, then Load, then ConfigOnly.
+FailedSave converts with Delete and a save forced to fail
+(`FOptions::bFailSaveForTests`, compiled only with
+`WITH_DEV_AUTOMATION_TESTS`), and checks that nothing was written or
+deleted, so Load still finds what Save left. Load converts with Keep,
+then removes the kept assets the way the cleanup command does. ConfigOnly
+loads a never-resaved Blueprint with the legacy assets deleted, using only
+the written ini, and checks that soft paths to the legacy class and enum
+resolve to the new ones.
+
+### Moving and renaming assets
+
+Some generated objects sit beside their asset in its package rather than
+inside it: a `.riv`'s `EViewModelEnum_<file>` and `EArtboardEnum_<file>`,
+which the Make View Model and Make Artboard nodes type their pins with, and
+a schema's `<schema>_C` class. When an asset is moved, Unreal renames only
+the asset into the new package and leaves a redirector named after it, so
+these objects would stay behind and every saved reference to them would
+break. `URiveFile::Rename` and `URiveViewModelSchema::Rename` move them
+along, renamed to match, the way `UBlueprint::Rename` moves its generated
+classes; each rename leaves its own redirector (`RiveUtils::
+RenamePackageSibling`). Anything new created with the package as its outer
+needs the same treatment. The nodes also retype their pins from the
+selected file's current enums when rebuilt, so they recover even if a
+reference has already broken.
+
+Tests: `RiveMove.*` in `RiveAssetMoveTests.cpp` runs as two editor
+processes. Save moves a file and renames a schema without resaving the
+Blueprint that uses them; Load finds both through the redirectors.
+
 ## Future work
 
 ### Directional focus entry, exit and restore

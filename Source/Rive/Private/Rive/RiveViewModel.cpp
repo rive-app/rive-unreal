@@ -2,6 +2,7 @@
 
 #include "Rive/RiveViewModel.h"
 
+#include "Stats/RiveStats.h"
 #include "IRiveRendererModule.h"
 #include "RiveRenderer.h"
 #include "Logs/RiveLog.h"
@@ -12,8 +13,11 @@
 #include "Rive/RiveExternalFont.h"
 #include "Rive/RiveFile.h"
 #include "Rive/RiveUtils.h"
+#include "Rive/RiveViewModelClass.h"
+#include "Rive/RiveViewModelSchema.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Misc/EngineVersionComparison.h"
+#include "UObject/UObjectIterator.h"
 
 #if WITH_EDITOR
 #include "Misc/MessageDialog.h"
@@ -87,14 +91,13 @@ public:
       uint64_t RequestId) override
   {
     check(IsInGameThread());
-    if (auto StrongViewModel = ListeningViewModel.Pin();
-        StrongViewModel.IsValid())
+    if (URiveViewModel* ViewModel = ListeningViewModel.Get())
     {
       UE_LOG(
           LogRive,
           Display,
           TEXT("Rive View Model Named %s deleted"),
-          *StrongViewModel->GetName());
+          *ViewModel->GetName());
     }
     else
     {
@@ -104,8 +107,6 @@ public:
           TEXT("Rive View Model Handle %p deleted"),
           Handle);
     }
-
-    delete this;
   }
 
   virtual void onViewModelDataReceived(
@@ -113,9 +114,9 @@ public:
       uint64_t RequestId,
       rive::CommandQueue::ViewModelInstanceData Data) override
   {
-    if (auto StrongViewModel = ListeningViewModel.Pin())
+    if (URiveViewModel* ViewModel = ListeningViewModel.Get())
     {
-      StrongViewModel->OnViewModelDataReceived(RequestId, MoveTemp(Data));
+      ViewModel->OnViewModelDataReceived(RequestId, MoveTemp(Data));
     }
   }
 
@@ -125,15 +126,97 @@ public:
       std::string Path,
       size_t Size) override
   {
-    if (auto StrongViewModel = ListeningViewModel.Pin())
+    if (URiveViewModel* ViewModel = ListeningViewModel.Get())
     {
-      StrongViewModel->OnViewModelListSizeReceived(MoveTemp(Path), Size);
+      ViewModel->OnViewModelListSizeReceived(MoveTemp(Path), Size);
     }
+  }
+
+  void SetListeningViewModel(TWeakObjectPtr<URiveViewModel> ViewModel)
+  {
+    ListeningViewModel = ViewModel;
   }
 
 private:
   TWeakObjectPtr<URiveViewModel> ListeningViewModel = nullptr;
 };
+
+void FRiveViewModelListenerDeleter::operator()(
+    FRiveViewModelListener* Listener) const
+{
+  delete Listener;
+}
+
+URiveViewModel::~URiveViewModel() = default;
+
+#if WITH_EDITOR
+void URiveViewModel::TransferTo(URiveViewModel* Replacement)
+{
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::TransferTo",
+      STAT_Rive_URiveViewModel_TransferTo);
+  check(Replacement != nullptr && Replacement != this);
+  Replacement->NativeViewModelInstance = NativeViewModelInstance;
+  Replacement->Listener = MoveTemp(Listener);
+  Replacement->IgnoredTriggerCallbacks = MoveTemp(IgnoredTriggerCallbacks);
+  Replacement->TriggerDelegates = MoveTemp(TriggerDelegates);
+  if (Replacement->Listener.IsValid())
+  {
+    Replacement->Listener->SetListeningViewModel(Replacement);
+  }
+  if (NativeViewModelInstance != RIVE_NULL_HANDLE)
+  {
+    ViewModelInstances.Add(NativeViewModelInstance, Replacement);
+  }
+  for (const TPair<FString, TObjectPtr<URiveTriggerDelegate>>& Pair :
+       Replacement->TriggerDelegates)
+  {
+    Pair.Value->Rename(
+        nullptr,
+        Replacement,
+        REN_DontCreateRedirectors | REN_NonTransactional);
+    Pair.Value->OwningViewModel = Replacement;
+  }
+
+  for (TPair<TObjectKey<URiveViewModel>, FChildBinding>& Pair : ChildBindings)
+  {
+    if (URiveViewModel* Child = Pair.Key.ResolveObjectPtr())
+    {
+      Child->ViewModelChanged.Remove(Pair.Value.Handle);
+      Pair.Value.Handle = Child->ViewModelChanged.AddWeakLambda(
+          Replacement,
+          [Replacement]() { Replacement->BroadcastChanged(TEXT("Child")); });
+    }
+  }
+  Replacement->ChildBindings = MoveTemp(ChildBindings);
+  Replacement->PropertyChildren = MoveTemp(PropertyChildren);
+  Replacement->ViewModelChanged = MoveTemp(ViewModelChanged);
+  ChildBindings.Reset();
+  PropertyChildren.Reset();
+  ViewModelChanged.Clear();
+
+  const TObjectKey<URiveViewModel> OldKey(this);
+  const TObjectKey<URiveViewModel> NewKey(Replacement);
+  for (TObjectIterator<URiveViewModel> It; It; ++It)
+  {
+    FChildBinding Binding;
+    if (It->ChildBindings.RemoveAndCopyValue(OldKey, Binding))
+    {
+      It->ChildBindings.Add(NewKey, Binding);
+    }
+    for (TPair<FName, TObjectKey<URiveViewModel>>& Pair : It->PropertyChildren)
+    {
+      if (Pair.Value == OldKey)
+      {
+        Pair.Value = NewKey;
+      }
+    }
+  }
+
+  NativeViewModelInstance = RIVE_NULL_HANDLE;
+  TriggerDelegates.Empty();
+}
+#endif
 
 constexpr bool GetIsPropertyTypeWithDefault(ERiveDataType Type)
 {
@@ -182,6 +265,9 @@ void URiveViewModel::Initialize(
     const FViewModelDefinition& InViewModelDefinition,
     const FString& RequestedInstanceName)
 {
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::Initialize",
+      STAT_Rive_URiveViewModel_Initialize);
   if (!IsValid(OwningFile))
   {
     UE_LOG(
@@ -206,13 +292,14 @@ void URiveViewModel::Initialize(
       ViewModelDefinition,
       RequestedInstanceName);
   const bool bIsBlankInstance = InstanceName == GViewModelInstanceBlankName;
+  Listener.Reset(new FRiveViewModelListener(this));
 
   if (bIsBlankInstance)
   {
     NativeViewModelInstance = Builder.CreateBlankViewModel(
         OwningFile->GetNativeFileHandle(),
         ViewModelDefinition.Name,
-        new FRiveViewModelListener(this));
+        Listener.Get());
   }
   else if (
       InstanceName == GViewModelInstanceDefaultName || InstanceName.IsEmpty())
@@ -220,7 +307,7 @@ void URiveViewModel::Initialize(
     NativeViewModelInstance = Builder.CreateDefaultViewModel(
         OwningFile->GetNativeFileHandle(),
         ViewModelDefinition.Name,
-        new FRiveViewModelListener(this));
+        Listener.Get());
   }
   else
   {
@@ -228,7 +315,7 @@ void URiveViewModel::Initialize(
         OwningFile->GetNativeFileHandle(),
         ViewModelDefinition.Name,
         InstanceName,
-        new FRiveViewModelListener(this));
+        Listener.Get());
   }
 
   SetupGeneratedProperties(Builder, OwningFile, InstanceName);
@@ -242,6 +329,9 @@ void URiveViewModel::InitializeReferenced(
     const FString& Path,
     const FString& InstanceName)
 {
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::InitializeReferenced",
+      STAT_Rive_URiveViewModel_InitializeReferenced);
   if (!IsValid(OwningFile))
   {
     UE_LOG(
@@ -273,11 +363,12 @@ void URiveViewModel::InitializeReferenced(
 
   ViewModelDefinition = InViewModelDefinition;
   bIsReferenced = true;
+  Listener.Reset(new FRiveViewModelListener(this));
 
   NativeViewModelInstance = Builder.RefViewModel(
       RootViewModel,
       Path,
-      new FRiveViewModelListener(this));
+      Listener.Get());
 
   SetupGeneratedProperties(Builder, OwningFile, InstanceName);
 }
@@ -287,9 +378,17 @@ void URiveViewModel::SetupGeneratedProperties(
     URiveFile* OwningFile,
     const FString& InstanceName)
 {
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::SetupGeneratedProperties",
+      STAT_Rive_URiveViewModel_SetupGeneratedProperties);
   // This handle should not exist in the map.
   check(!ViewModelInstances.Contains(NativeViewModelInstance));
   ViewModelInstances.Add(NativeViewModelInstance, this);
+
+  if (GetSchema() != nullptr)
+  {
+    bIsGenerated = true;
+  }
 
   // A blank instance holds its type's zero values rather than any instance's,
   // so it reads no defaults and needs no instance exported to read them from.
@@ -312,8 +411,8 @@ void URiveViewModel::SetupGeneratedProperties(
             return ViewModelDefault.InstanceName == ResolvedInstanceName;
           });
     }
-    UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(
-        GetClass());
+    const bool bIsGeneratedClass = GetSchema() != nullptr ||
+                                   Cast<UBlueprintGeneratedClass>(GetClass());
     if (!bIsBlankInstance && !ViewModelDefault)
     {
       TArray<FString> ExportedInstances;
@@ -334,7 +433,7 @@ void URiveViewModel::SetupGeneratedProperties(
           *FString::Join(ExportedInstances, TEXT(", ")));
       return;
     }
-    if (!GeneratedClass)
+    if (!bIsGeneratedClass)
     {
       UE_LOG(
           LogRive,
@@ -368,7 +467,6 @@ void URiveViewModel::SetupGeneratedProperties(
         }
         SetNestedViewModel(
             OwningFile,
-            GeneratedClass,
             PropertyDefinition,
             PropertyDefinition.MetaData,
             GViewModelInstanceBlankName.ToString());
@@ -394,9 +492,8 @@ void URiveViewModel::SetupGeneratedProperties(
         {
           case ERiveDataType::String:
           {
-            if (FStrProperty* Prop = FindFProperty<FStrProperty>(
-                    GeneratedClass,
-                    *PropertyDefinition.Name))
+            if (FStrProperty* Prop = FindRiveProperty<FStrProperty>(
+                    PropertyDefinition.Name))
             {
               Prop->SetPropertyValue_InContainer(this, DefaultValue);
             }
@@ -404,9 +501,8 @@ void URiveViewModel::SetupGeneratedProperties(
           break;
           case ERiveDataType::Number:
           {
-            if (FFloatProperty* Prop = FindFProperty<FFloatProperty>(
-                    GeneratedClass,
-                    *PropertyDefinition.Name))
+            if (FFloatProperty* Prop = FindRiveProperty<FFloatProperty>(
+                    PropertyDefinition.Name))
             {
               Prop->SetPropertyValue_InContainer(
                   this,
@@ -416,9 +512,8 @@ void URiveViewModel::SetupGeneratedProperties(
           break;
           case ERiveDataType::Boolean:
           {
-            if (FBoolProperty* Prop = FindFProperty<FBoolProperty>(
-                    GeneratedClass,
-                    *PropertyDefinition.Name))
+            if (FBoolProperty* Prop = FindRiveProperty<FBoolProperty>(
+                    PropertyDefinition.Name))
             {
               Prop->SetPropertyValue_InContainer(
                   this,
@@ -428,9 +523,8 @@ void URiveViewModel::SetupGeneratedProperties(
           break;
           case ERiveDataType::Color:
           {
-            if (FStructProperty* Prop = FindFProperty<FStructProperty>(
-                    GeneratedClass,
-                    *PropertyDefinition.Name))
+            if (FStructProperty* Prop = FindRiveProperty<FStructProperty>(
+                    PropertyDefinition.Name))
             {
               FLinearColor*
                   ColorValue = Prop->ContainerPtrToValuePtr<FLinearColor>(this);
@@ -446,9 +540,8 @@ void URiveViewModel::SetupGeneratedProperties(
           break;
           case ERiveDataType::EnumType:
           {
-            if (FByteProperty* Prop = FindFProperty<FByteProperty>(
-                    GeneratedClass,
-                    *PropertyDefinition.Name))
+            if (FByteProperty* Prop = FindRiveProperty<FByteProperty>(
+                    PropertyDefinition.Name))
             {
               UEnum* Enum = Prop->GetIntPropertyEnum();
               if (ensure(Enum))
@@ -489,7 +582,6 @@ void URiveViewModel::SetupGeneratedProperties(
             }
             SetNestedViewModel(
                 OwningFile,
-                GeneratedClass,
                 PropertyDefinition,
                 ViewModelType,
                 ViewModelInstanceName);
@@ -536,9 +628,9 @@ void URiveViewModel::SetupGeneratedProperties(
         TriggerDelegate->TriggerIndex = Index;
         TriggerDelegates.Add(PropertyDefinition.Name, TriggerDelegate);
         GenericDelegate.BindUFunction(TriggerDelegate, FName(TriggerName));
-        if (auto DelegateProperty = FindFProperty<FMulticastDelegateProperty>(
-                GetClass(),
-                *PropertyDefinition.Name))
+        auto DelegateProperty = FindRiveProperty<FMulticastDelegateProperty>(
+            PropertyDefinition.Name);
+        if (DelegateProperty && GetSchema() == nullptr)
         {
           DelegateProperty->AddDelegate(GenericDelegate, this);
         }
@@ -555,14 +647,15 @@ void URiveViewModel::SetupGeneratedProperties(
 
 void URiveViewModel::SetNestedViewModel(
     URiveFile* OwningFile,
-    UBlueprintGeneratedClass* GeneratedClass,
     const FRivePropertyData& PropertyDefinition,
     const FString& ViewModelType,
     const FString& ViewModelInstanceName)
 {
-  FObjectProperty* Prop = FindFProperty<FObjectProperty>(
-      GeneratedClass,
-      *PropertyDefinition.Name);
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::SetNestedViewModel",
+      STAT_Rive_URiveViewModel_SetNestedViewModel);
+  FObjectProperty* Prop = FindRiveProperty<FObjectProperty>(
+      PropertyDefinition.Name);
   if (!Prop)
     return;
 
@@ -573,9 +666,20 @@ void URiveViewModel::SetNestedViewModel(
           ViewModelInstanceName,
           NativeViewModelInstance,
           PropertyDefinition.Name);
+  if (NestedViewModel && !NestedViewModel->IsA(Prop->PropertyClass))
+  {
+    UE_LOG(
+        LogRive,
+        Error,
+        TEXT("Cannot set %s to %s: it holds %s"),
+        *PropertyDefinition.Name,
+        *NestedViewModel->GetClass()->GetName(),
+        *Prop->PropertyClass->GetName());
+    return;
+  }
   if (NestedViewModel)
   {
-    NestedViewModel->SetOwningViewModel(this);
+    SetPropertyChild(Prop->GetFName(), NestedViewModel);
     Prop->SetPropertyValue_InContainer(this, NestedViewModel);
   }
 }
@@ -601,9 +705,7 @@ bool URiveViewModel::GetBoolValue(const FString& PropertyName, bool& OutValue)
     const
 {
   check(bIsGenerated);
-  if (auto BoolProperty = FindFProperty<FBoolProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto BoolProperty = FindRiveProperty<FBoolProperty>(PropertyName))
   {
     OutValue = BoolProperty->GetPropertyValue_InContainer(this);
     return true;
@@ -617,9 +719,7 @@ bool URiveViewModel::GetColorValue(
     FLinearColor& OutColor) const
 {
   check(bIsGenerated);
-  if (auto BoolProperty = FindFProperty<FStructProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto BoolProperty = FindRiveProperty<FStructProperty>(PropertyName))
   {
     if (const auto LinearColor = BoolProperty
                                      ->ContainerPtrToValuePtr<FLinearColor>(
@@ -637,7 +737,7 @@ bool URiveViewModel::GetStringValue(
     FString& OutString) const
 {
   check(bIsGenerated);
-  if (auto StrProperty = FindFProperty<FStrProperty>(GetClass(), *PropertyName))
+  if (auto StrProperty = FindRiveProperty<FStrProperty>(PropertyName))
   {
     OutString = StrProperty->GetPropertyValue_InContainer(this);
     return true;
@@ -650,9 +750,7 @@ bool URiveViewModel::GetEnumValue(
     FString& EnumValue) const
 {
   check(bIsGenerated);
-  if (auto EnumProperty = FindFProperty<FByteProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto EnumProperty = FindRiveProperty<FByteProperty>(PropertyName))
   {
     const uint64
         EnumIndex = EnumProperty->GetUnsignedIntPropertyValue_InContainer(this);
@@ -670,9 +768,7 @@ bool URiveViewModel::GetNumberValue(
     float& OutNumber) const
 {
   check(bIsGenerated);
-  if (auto FloatProperty = FindFProperty<FFloatProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto FloatProperty = FindRiveProperty<FFloatProperty>(PropertyName))
   {
     OutNumber = FloatProperty->GetPropertyValue_InContainer(this);
     return true;
@@ -684,9 +780,7 @@ bool URiveViewModel::GetListSize(const FString& PropertyName, int32& OutSize)
     const
 {
   check(bIsGenerated);
-  if (auto ListProperty = FindFProperty<FStructProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto ListProperty = FindRiveProperty<FStructProperty>(PropertyName))
   {
     if (const auto List = ListProperty->ContainerPtrToValuePtr<FRiveList>(this))
     {
@@ -702,9 +796,7 @@ bool URiveViewModel::GetArtboardValue(
     URiveArtboard*& OutArtboard)
 {
   check(bIsGenerated);
-  if (auto ObjectProperty = FindFProperty<FObjectProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto ObjectProperty = FindRiveProperty<FObjectProperty>(PropertyName))
   {
     if (ObjectProperty->PropertyClass != URiveArtboard::StaticClass())
     {
@@ -729,11 +821,9 @@ bool URiveViewModel::GetViewModelValue(
     URiveViewModel*& OutViewModel)
 {
   check(bIsGenerated);
-  if (auto ObjectProperty = FindFProperty<FObjectProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto ObjectProperty = FindRiveProperty<FObjectProperty>(PropertyName))
   {
-    if (ObjectProperty->PropertyClass != URiveViewModel::StaticClass())
+    if (!ObjectProperty->PropertyClass->IsChildOf<URiveViewModel>())
     {
       return false;
     }
@@ -754,7 +844,7 @@ bool URiveViewModel::GetViewModelValue(
 
 bool URiveViewModel::ContainsListsByName(const FString& ListName) const
 {
-  if (auto ListProperty = FindFProperty<FStructProperty>(GetClass(), *ListName))
+  if (auto ListProperty = FindRiveProperty<FStructProperty>(ListName))
   {
     if (auto List = ListProperty->ContainerPtrToValuePtr<FRiveList>(this))
     {
@@ -768,7 +858,7 @@ bool URiveViewModel::ContainsListsByName(const FString& ListName) const
 bool URiveViewModel::GetListByName(const FString ListName, FRiveList& OutList)
     const
 {
-  if (auto ListProperty = FindFProperty<FStructProperty>(GetClass(), *ListName))
+  if (auto ListProperty = FindRiveProperty<FStructProperty>(ListName))
   {
     if (auto List = ListProperty->ContainerPtrToValuePtr<FRiveList>(this))
     {
@@ -782,9 +872,7 @@ bool URiveViewModel::GetListByName(const FString ListName, FRiveList& OutList)
 
 bool URiveViewModel::ContainsLists(FRiveList InList) const
 {
-  if (auto ListProperty = FindFProperty<FStructProperty>(
-          GetClass(),
-          *InList.Path))
+  if (auto ListProperty = FindRiveProperty<FStructProperty>(InList.Path))
   {
     if (auto List = ListProperty->ContainerPtrToValuePtr<FRiveList>(this))
     {
@@ -798,18 +886,9 @@ bool URiveViewModel::ContainsLists(FRiveList InList) const
 bool URiveViewModel::SetBoolValue(const FString& PropertyName, bool Value)
 {
   check(bIsGenerated);
-  if (auto BoolProperty = FindFProperty<FBoolProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto BoolProperty = FindRiveProperty<FBoolProperty>(PropertyName))
   {
-    BoolProperty->SetPropertyValue_InContainer(this, Value);
-    UnsettleStateMachine(TEXT("SetBoolValue"));
-    UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                .GetField(
-                                                    GetClass(),
-                                                    *PropertyName);
-    BroadcastFieldValueChanged(Field);
-    return true;
+    return CommitPropertyValue(BoolProperty, &Value, TEXT("SetBoolValue"));
   }
 
   return false;
@@ -820,23 +899,11 @@ bool URiveViewModel::SetColorValue(
     FLinearColor Color)
 {
   check(bIsGenerated);
-  if (auto BoolProperty = FindFProperty<FStructProperty>(
-          GetClass(),
-          *PropertyName))
+  auto ColorProperty = FindRiveProperty<FStructProperty>(PropertyName);
+  if (ColorProperty &&
+      ColorProperty->Struct == TBaseStructure<FLinearColor>::Get())
   {
-    if (const auto LinearColor = BoolProperty
-                                     ->ContainerPtrToValuePtr<FLinearColor>(
-                                         this))
-    {
-      *LinearColor = Color;
-      UnsettleStateMachine(TEXT("SetColorValue"));
-      UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                  .GetField(
-                                                      GetClass(),
-                                                      *PropertyName);
-      BroadcastFieldValueChanged(Field);
-      return true;
-    }
+    return CommitPropertyValue(ColorProperty, &Color, TEXT("SetColorValue"));
   }
   return false;
 }
@@ -846,16 +913,9 @@ bool URiveViewModel::SetStringValue(
     const FString& String)
 {
   check(bIsGenerated);
-  if (auto StrProperty = FindFProperty<FStrProperty>(GetClass(), *PropertyName))
+  if (auto StrProperty = FindRiveProperty<FStrProperty>(PropertyName))
   {
-    StrProperty->SetPropertyValue_InContainer(this, String);
-    UnsettleStateMachine(TEXT("SetStringValue"));
-    UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                .GetField(
-                                                    GetClass(),
-                                                    *PropertyName);
-    BroadcastFieldValueChanged(Field);
-    return true;
+    return CommitPropertyValue(StrProperty, &String, TEXT("SetStringValue"));
   }
   return false;
 }
@@ -865,20 +925,11 @@ bool URiveViewModel::SetEnumValue(
     const FString& EnumValue)
 {
   check(bIsGenerated);
-  if (auto EnumProperty = FindFProperty<FByteProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto EnumProperty = FindRiveProperty<FByteProperty>(PropertyName))
   {
-    const uint64 EnumIndex = EnumProperty->GetIntPropertyEnum()
-                                 ->GetIndexByNameString(EnumValue);
-    EnumProperty->SetValue_InContainer(this, EnumIndex);
-    UnsettleStateMachine(TEXT("SetEnumValue"));
-    UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                .GetField(
-                                                    GetClass(),
-                                                    *PropertyName);
-    BroadcastFieldValueChanged(Field);
-    return true;
+    const uint8 EnumIndex = static_cast<uint8>(
+        EnumProperty->GetIntPropertyEnum()->GetIndexByNameString(EnumValue));
+    return CommitPropertyValue(EnumProperty, &EnumIndex, TEXT("SetEnumValue"));
   }
   return false;
 }
@@ -886,18 +937,9 @@ bool URiveViewModel::SetEnumValue(
 bool URiveViewModel::SetNumberValue(const FString& PropertyName, float Number)
 {
   check(bIsGenerated);
-  if (auto FloatProperty = FindFProperty<FFloatProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto FloatProperty = FindRiveProperty<FFloatProperty>(PropertyName))
   {
-    FloatProperty->SetPropertyValue_InContainer(this, Number);
-    UnsettleStateMachine(TEXT("SetNumberValue"));
-    UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                .GetField(
-                                                    GetClass(),
-                                                    *PropertyName);
-    BroadcastFieldValueChanged(Field);
-    return true;
+    return CommitPropertyValue(FloatProperty, &Number, TEXT("SetNumberValue"));
   }
   return false;
 }
@@ -907,9 +949,7 @@ bool URiveViewModel::SetImageValue(
     UTexture* InImage)
 {
   check(bIsGenerated);
-  if (auto ObjectProperty = FindFProperty<FObjectProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto ObjectProperty = FindRiveProperty<FObjectProperty>(PropertyName))
   {
     if (ObjectProperty->PropertyClass != UTexture::StaticClass())
     {
@@ -920,14 +960,8 @@ bool URiveViewModel::SetImageValue(
           *PropertyName);
       return false;
     }
-    ObjectProperty->SetPropertyValue_InContainer(this, InImage);
-    UnsettleStateMachine(TEXT("SetImageValue"));
-    UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                .GetField(
-                                                    GetClass(),
-                                                    *PropertyName);
-    BroadcastFieldValueChanged(Field);
-    return true;
+    const TObjectPtr<UObject> Value = InImage;
+    return CommitPropertyValue(ObjectProperty, &Value, TEXT("SetImageValue"));
   }
   return false;
 }
@@ -937,9 +971,7 @@ bool URiveViewModel::SetFontValue(
     URiveExternalFont* InFont)
 {
   check(bIsGenerated);
-  if (auto ObjectProperty = FindFProperty<FObjectProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto ObjectProperty = FindRiveProperty<FObjectProperty>(PropertyName))
   {
     if (ObjectProperty->PropertyClass != URiveExternalFont::StaticClass())
     {
@@ -963,14 +995,8 @@ bool URiveViewModel::SetFontValue(
           *InFont->GetName());
       return false;
     }
-    ObjectProperty->SetPropertyValue_InContainer(this, InFont);
-    UnsettleStateMachine(TEXT("SetFontValue"));
-    UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                .GetField(
-                                                    GetClass(),
-                                                    *PropertyName);
-    BroadcastFieldValueChanged(Field);
-    return true;
+    const TObjectPtr<UObject> Value = InFont;
+    return CommitPropertyValue(ObjectProperty, &Value, TEXT("SetFontValue"));
   }
   return false;
 }
@@ -980,9 +1006,7 @@ bool URiveViewModel::SetBlobValue(
     URiveBlobAsset* InBlob)
 {
   check(bIsGenerated);
-  if (auto ObjectProperty = FindFProperty<FObjectProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto ObjectProperty = FindRiveProperty<FObjectProperty>(PropertyName))
   {
     if (ObjectProperty->PropertyClass != URiveBlobAsset::StaticClass())
     {
@@ -993,14 +1017,8 @@ bool URiveViewModel::SetBlobValue(
           *PropertyName);
       return false;
     }
-    ObjectProperty->SetPropertyValue_InContainer(this, InBlob);
-    UnsettleStateMachine(TEXT("SetBlobValue"));
-    UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                .GetField(
-                                                    GetClass(),
-                                                    *PropertyName);
-    BroadcastFieldValueChanged(Field);
-    return true;
+    const TObjectPtr<UObject> Value = InBlob;
+    return CommitPropertyValue(ObjectProperty, &Value, TEXT("SetBlobValue"));
   }
   return false;
 }
@@ -1010,9 +1028,7 @@ bool URiveViewModel::SetArtboardValue(
     URiveArtboard* InArtboard)
 {
   check(bIsGenerated);
-  if (auto ObjectProperty = FindFProperty<FObjectProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto ObjectProperty = FindRiveProperty<FObjectProperty>(PropertyName))
   {
     if (ObjectProperty->PropertyClass != URiveArtboard::StaticClass())
     {
@@ -1023,14 +1039,11 @@ bool URiveViewModel::SetArtboardValue(
           *PropertyName);
       return false;
     }
-    ObjectProperty->SetPropertyValue_InContainer(this, InArtboard);
-    UnsettleStateMachine(TEXT("SetArtboardValue"));
-    UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                .GetField(
-                                                    GetClass(),
-                                                    *PropertyName);
-    BroadcastFieldValueChanged(Field);
-    return true;
+    const TObjectPtr<UObject> Value = InArtboard;
+    return CommitPropertyValue(
+        ObjectProperty,
+        &Value,
+        TEXT("SetArtboardValue"));
   }
   return false;
 }
@@ -1039,12 +1052,13 @@ bool URiveViewModel::SetViewModelValue(
     const FString& PropertyName,
     URiveViewModel* InViewModel)
 {
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::SetViewModelValue",
+      STAT_Rive_URiveViewModel_SetViewModelValue);
   check(bIsGenerated);
-  if (auto ObjectProperty = FindFProperty<FObjectProperty>(
-          GetClass(),
-          *PropertyName))
+  if (auto ObjectProperty = FindRiveProperty<FObjectProperty>(PropertyName))
   {
-    if (ObjectProperty->PropertyClass != URiveViewModel::StaticClass())
+    if (!ObjectProperty->PropertyClass->IsChildOf<URiveViewModel>())
     {
       UE_LOG(
           LogRive,
@@ -1053,17 +1067,24 @@ bool URiveViewModel::SetViewModelValue(
           *PropertyName);
       return false;
     }
+    if (InViewModel != nullptr &&
+        !InViewModel->IsA(ObjectProperty->PropertyClass))
+    {
+      UE_LOG(
+          LogRive,
+          Error,
+          TEXT("Cannot set %s to %s: it holds %s"),
+          *PropertyName,
+          *InViewModel->GetClass()->GetName(),
+          *ObjectProperty->PropertyClass->GetName());
+      return false;
+    }
 
-    InViewModel->SetOwningViewModel(this);
-    ObjectProperty->SetPropertyValue_InContainer(this, InViewModel);
-    UnsettleStateMachine(TEXT("SetViewModelValue"));
-    UE::FieldNotification::FFieldId Field = GetFieldNotificationDescriptor()
-                                                .GetField(
-                                                    GetClass(),
-                                                    *PropertyName);
-    BroadcastFieldValueChanged(Field);
-
-    return true;
+    const TObjectPtr<UObject> Value = InViewModel;
+    return CommitPropertyValue(
+        ObjectProperty,
+        &Value,
+        TEXT("SetViewModelValue"));
   }
   return false;
 }
@@ -1075,7 +1096,7 @@ bool URiveViewModel::AppendToList(
   if (!ContainsListsByName(ListName))
     return false;
 
-  Value->SetOwningViewModel(this);
+  BindChild(Value);
 
   auto RiveRenderer = IRiveRendererModule::Get().GetRenderer();
   check(RiveRenderer);
@@ -1085,7 +1106,7 @@ bool URiveViewModel::AppendToList(
       ListName,
       Value->NativeViewModelInstance);
   UpdateListWithViewModelData(ListName, Value, false);
-  UnsettleStateMachine(TEXT("AppendToList"));
+  BroadcastChanged(TEXT("AppendToList"));
   return true;
 }
 
@@ -1097,7 +1118,7 @@ bool URiveViewModel::InsertToList(
   if (!ContainsListsByName(ListName))
     return false;
 
-  Value->SetOwningViewModel(this);
+  BindChild(Value);
 
   auto RiveRenderer = IRiveRendererModule::Get().GetRenderer();
   check(RiveRenderer);
@@ -1109,7 +1130,7 @@ bool URiveViewModel::InsertToList(
       Index);
   UpdateListWithViewModelData(ListName, Value, false);
 
-  UnsettleStateMachine(TEXT("InsertToList"));
+  BroadcastChanged(TEXT("InsertToList"));
 
   return true;
 }
@@ -1121,7 +1142,7 @@ bool URiveViewModel::ClearList(const FString& ListName)
 
   auto& Builder = IRiveRendererModule::Get().GetCommandBuilder();
   Builder.ClearViewModelList(NativeViewModelInstance, ListName);
-  UnsettleStateMachine(TEXT("ClearList"));
+  BroadcastChanged(TEXT("ClearList"));
   ClearListData(ListName);
   return true;
 }
@@ -1140,9 +1161,8 @@ bool URiveViewModel::RemoveFromList(
       NativeViewModelInstance,
       ListName,
       Value->GetNativeHandle());
-  UnsettleStateMachine(TEXT("RemoveFromList"));
-  Value->SetOwningViewModel(nullptr);
-  UpdateListWithViewModelData(ListName, Value, true);
+  UnbindChild(Value, UpdateListWithViewModelData(ListName, Value, true));
+  BroadcastChanged(TEXT("RemoveFromList"));
   return true;
 }
 
@@ -1183,11 +1203,13 @@ bool URiveViewModel::RemoveFromListAtIndex(const FString& ListName, int32 Index)
                                                               NestedHandle);
                   if (ViewModelToRemove)
                   {
-                    StrongThis->UpdateListWithViewModelData(
-                        ListPath,
+                    StrongThis->UnbindChild(
                         ViewModelToRemove,
-                        true);
-                    ViewModelToRemove->SetOwningViewModel(nullptr);
+                        StrongThis->UpdateListWithViewModelData(
+                            ListPath,
+                            ViewModelToRemove,
+                            true,
+                            false));
                   }
                 }
               });
@@ -1224,7 +1246,7 @@ bool URiveViewModel::RemoveFromListAtIndex(const FString& ListName, int32 Index)
     }
   });
   Builder.RemoveViewModelList(NativeViewModelInstance, ListName, Index);
-  UnsettleStateMachine(TEXT("RemoveFromListAtIndex"));
+  BroadcastChanged(TEXT("RemoveFromListAtIndex"));
   return true;
 }
 
@@ -1281,11 +1303,7 @@ void URiveViewModel::SetTrigger(const FString& TriggerName)
 {
   if (bIsInDataCallback)
     return;
-  auto RiveRenderer = IRiveRendererModule::Get().GetRenderer();
-  check(RiveRenderer);
-  auto& Builder = RiveRenderer->GetCommandBuilder();
-  Builder.SetViewModelTrigger(NativeViewModelInstance, TriggerName);
-  UnsettleStateMachine(TEXT("SetTrigger"));
+  SendTrigger(TriggerName);
 }
 
 void URiveViewModel::K2_SetTrigger(const FString& TriggerName)
@@ -1297,26 +1315,92 @@ void URiveViewModel::K2_SetTrigger(const FString& TriggerName)
   SetTrigger(TriggerName);
 }
 
-void URiveViewModel::OnViewModelDataReceived(
-    uint64_t RequestId,
-    rive::CommandQueue::ViewModelInstanceData Data)
+void URiveViewModel::SendTrigger(const FString& TriggerName)
 {
-  FUTF8ToTCHAR Conversion(Data.metaData.name.c_str());
-  auto PropertyFNamePtr = PropertyNameMap.FindKey(Conversion.Get());
-  if (!PropertyFNamePtr)
+  auto& Builder = IRiveRendererModule::Get().GetCommandBuilder();
+  Builder.SetViewModelTrigger(NativeViewModelInstance, TriggerName);
+  BroadcastChanged(TEXT("SetTrigger"));
+}
+
+static void ProcessLegacyTrigger(
+    URiveViewModel* ViewModel,
+    const FMulticastDelegateProperty* DelegateProperty,
+    const FString& TriggerName)
+{
+  auto Delegate = DelegateProperty->GetMulticastDelegate(
+      DelegateProperty->ContainerPtrToValuePtr<void>(ViewModel));
+  if (!Delegate)
   {
     UE_LOG(
         LogRive,
         Error,
-        TEXT("Failed to find property mapping for \"%s\" for view model named "
-             "\"%s\" with class \"%s\" on sub update !"),
-        Conversion.Get(),
-        *GetName(),
-        *GetClass()->GetName());
+        TEXT("Multicast Delegate for Delegate Property %s is null"),
+        *TriggerName);
+    return;
+  }
+  // FindDelegateSignature would assert if ambiguous, but we don't care so
+  // bypass it.
+  const FString SigName = TriggerName +
+                          FString(HEADER_GENERATED_DELEGATE_SIGNATURE_SUFFIX);
+  auto SignatureFunction = ViewModel->GetClass()->FindFunctionByName(
+      *SigName,
+      EIncludeSuperFlag::ExcludeSuper);
+  if (!ensure(SignatureFunction))
+  {
+    UE_LOG(
+        LogRive,
+        Error,
+        TEXT("Failed to find delegate signature for trigger \"%s\" on view "
+             "model \"%s\" with class \"%s\" !"),
+        *TriggerName,
+        *ViewModel->GetName(),
+        *ViewModel->GetClass()->GetName());
     return;
   }
 
-  FProperty* Property = FindFProperty<FProperty>(GetClass(), *PropertyFNamePtr);
+  if (SignatureFunction->ParmsSize <= 0)
+  {
+    UE_LOG(
+        LogRive,
+        Error,
+        TEXT("SignatureFunction->ParmsSize is invalid. Try re-importing riv "
+             "file."));
+    return;
+  }
+
+  uint8* Parameters = (uint8*)FMemory_Alloca_Aligned(
+      SignatureFunction->ParmsSize,
+      SignatureFunction->GetMinAlignment());
+  FMemory::Memzero(Parameters, SignatureFunction->ParmsSize);
+  if (FProperty* InputProperty = CastField<FProperty>(
+          SignatureFunction->ChildProperties))
+  {
+    if (auto ObjectProperty = CastField<FObjectProperty>(InputProperty);
+        ensure(ObjectProperty))
+    {
+      ObjectProperty->SetObjectPropertyValue_InContainer(Parameters, ViewModel);
+    }
+    else
+    {
+      UE_LOG(LogRive, Error, TEXT("Failed to get delegate input property"));
+    }
+  }
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+  Delegate->ProcessMulticastDelegate<UObject>(Parameters);
+#else
+  Delegate->ProcessDelegate<UObject>(Parameters);
+#endif
+}
+
+void URiveViewModel::OnViewModelDataReceived(
+    uint64_t RequestId,
+    rive::CommandQueue::ViewModelInstanceData Data)
+{
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::OnViewModelDataReceived",
+      STAT_Rive_URiveViewModel_OnViewModelDataReceived);
+  const FString PropName(UTF8_TO_TCHAR(Data.metaData.name.c_str()));
+  FProperty* Property = FindPropertyForRiveName(PropName);
   if (!Property)
   {
     UE_LOG(
@@ -1324,7 +1408,7 @@ void URiveViewModel::OnViewModelDataReceived(
         Error,
         TEXT("Failed to find property \"%s\" for view model named "
              "\"%s\" with class \"%s\" on sub update !"),
-        Conversion.Get(),
+        *PropName,
         *GetName(),
         *GetClass()->GetName());
     return;
@@ -1338,7 +1422,6 @@ void URiveViewModel::OnViewModelDataReceived(
     return;
   }
 
-  FString PropName(Data.metaData.name.size(), Data.metaData.name.c_str());
   UE_LOG(
       LogRive,
       VeryVerbose,
@@ -1348,147 +1431,72 @@ void URiveViewModel::OnViewModelDataReceived(
       *GetName());
 
   bIsInDataCallback = true;
+  bool bChanged = false;
   switch (Data.metaData.type)
   {
     case rive::DataType::string:
       if (auto StrProperty = CastField<FStrProperty>(Property))
       {
-        FUTF8ToTCHAR StringValueConversion(Data.stringValue.c_str());
-        StrProperty->SetPropertyValue_InContainer(
-            this,
-            StringValueConversion.Get());
+        const FString Value(UTF8_TO_TCHAR(Data.stringValue.c_str()));
+        bChanged = ApplyIncomingValue(StrProperty, &Value);
       }
       break;
     case rive::DataType::boolean:
       if (auto BoolProperty = CastField<FBoolProperty>(Property))
       {
-        BoolProperty->SetPropertyValue_InContainer(this, Data.boolValue);
+        const bool Value = Data.boolValue;
+        bChanged = ApplyIncomingValue(BoolProperty, &Value);
       }
       break;
     case rive::DataType::color:
       if (auto StructProperty = CastField<FStructProperty>(Property))
       {
-        auto ColorValue = StructProperty->ContainerPtrToValuePtr<FLinearColor>(
-            this);
-        float colors[4];
-        rive::UnpackColorToRGBA32F(Data.colorValue, colors);
-        ColorValue->R = colors[0];
-        ColorValue->G = colors[1];
-        ColorValue->B = colors[2];
-        ColorValue->A = colors[3];
+        float Channels[4];
+        rive::UnpackColorToRGBA32F(Data.colorValue, Channels);
+        const FLinearColor Value(
+            Channels[0],
+            Channels[1],
+            Channels[2],
+            Channels[3]);
+        bChanged = ApplyIncomingValue(StructProperty, &Value);
       }
       break;
     case rive::DataType::enumType:
       if (auto ByteProperty = CastField<FByteProperty>(Property))
       {
-        UEnum* EnumValue = ByteProperty->GetIntPropertyEnum();
-        FUTF8ToTCHAR EnumStr(Data.stringValue.c_str());
-        FName FullEnumName(EnumStr.Get());
-        auto NewIndex = EnumValue->GetIndexByName(FullEnumName);
-        ByteProperty->SetPropertyValue_InContainer(this, NewIndex);
+        const FName EnumName(UTF8_TO_TCHAR(Data.stringValue.c_str()));
+        const uint8 Value = static_cast<uint8>(
+            ByteProperty->GetIntPropertyEnum()->GetIndexByName(EnumName));
+        bChanged = ApplyIncomingValue(ByteProperty, &Value);
       }
       break;
     case rive::DataType::trigger:
       if (auto DelegateProperty = CastField<FMulticastDelegateProperty>(
               Property))
       {
-
-        auto Delegate = DelegateProperty->GetMulticastDelegate(
-            DelegateProperty->ContainerPtrToValuePtr<void>(this));
-        if (!Delegate)
+        if (GetSchema())
         {
-          UE_LOG(
-              LogRive,
-              Error,
-              TEXT("Multicast Delegate for Delegate Property %s is null"),
-              *PropName);
-          return;
+          BroadcastGeneratedTrigger(DelegateProperty, PropName);
         }
-        // We don't have any inputs or outputs for triggers
-        FString SigName = Conversion +
-                          FString(HEADER_GENERATED_DELEGATE_SIGNATURE_SUFFIX);
-        // FindDelegateSignature would assert if ambiguous, but we don't
-        // care so bypass it.
-        auto SignatureFunction = GetClass()->FindFunctionByName(
-            *SigName,
-            EIncludeSuperFlag::ExcludeSuper);
-        if (!ensure(SignatureFunction))
+        else
         {
-          UE_LOG(
-              LogRive,
-              Error,
-              TEXT("Failed to find delegate signature for "
-                   "trigger \"%s\" on view model \"%s\" with "
-                   "class \"%s\" !"),
-              Conversion.Get(),
-              *GetName(),
-              *GetClass()->GetName());
-          return;
+          ProcessLegacyTrigger(this, DelegateProperty, PropName);
         }
-
-        if (SignatureFunction->ParmsSize <= 0)
-        {
-          UE_LOG(
-              LogRive,
-              Error,
-              TEXT(
-                  "SignatureFunction->ParmsSize is invalid. Try re-importing riv file."));
-          return;
-        }
-
-        uint8* Parameters = (uint8*)FMemory_Alloca_Aligned(
-            SignatureFunction->ParmsSize,
-            SignatureFunction->GetMinAlignment());
-        if (!ensure(Parameters))
-        {
-          UE_LOG(
-              LogRive,
-              Error,
-              TEXT("FMemory_Alloca_Aligned Failed, Maybe out of memory ?"));
-          return;
-        }
-        FMemory::Memzero(Parameters, SignatureFunction->ParmsSize);
-        if (FProperty* InputProperty = CastField<FProperty>(
-                SignatureFunction->ChildProperties))
-        {
-          if (auto ObjectProperty = CastField<FObjectProperty>(InputProperty);
-              ensure(ObjectProperty))
-          {
-            ObjectProperty->SetObjectPropertyValue_InContainer(
-                Parameters,
-                this);
-          }
-          else
-          {
-            UE_LOG(
-                LogRive,
-                Error,
-                TEXT("Failed to get delegate input property"));
-          }
-        }
-#if UE_VERSION_OLDER_THAN(5, 8, 0)
-        Delegate->ProcessMulticastDelegate<UObject>(Parameters);
-#else
-        Delegate->ProcessDelegate<UObject>(Parameters);
-#endif
       }
       break;
     case rive::DataType::number:
       if (auto FloatProperty = CastField<FFloatProperty>(Property))
       {
-        auto ValuePtr = FloatProperty->ContainerPtrToValuePtr<float>(this);
-        *ValuePtr = Data.numberValue;
+        const float Value = Data.numberValue;
+        bChanged = ApplyIncomingValue(FloatProperty, &Value);
       }
       break;
     case rive::DataType::list:
       // now we request the new list size since we know it changed
-      {
-        auto& Builder = IRiveRendererModule::GetCommandBuilder();
-        Builder.GetPropertyListSize(
-            NativeViewModelInstance,
-            Property->GetName());
-        break;
-      }
+      IRiveRendererModule::GetCommandBuilder().GetPropertyListSize(
+          NativeViewModelInstance,
+          PropName);
+      break;
     // Valid values but nothing to do
     case rive::DataType::viewModel:
     case rive::DataType::artboard:
@@ -1509,22 +1517,12 @@ void URiveViewModel::OnViewModelDataReceived(
       break;
   }
 
-  if (UBlueprintGeneratedClass* BlueprintClass = Cast<UBlueprintGeneratedClass>(
-          GetClass()))
+  if (bChanged)
   {
-    for (int32 Index = 0; Index < BlueprintClass->FieldNotifies.Num(); ++Index)
-    {
-      UE::FieldNotification::FFieldId FieldId(
-          BlueprintClass->FieldNotifies[Index].GetFieldName(),
-          Index + BlueprintClass->FieldNotifiesStartBitNumber);
-      if (FieldId.GetName() == Property->GetName())
-      {
-        Delegates.Broadcast(this, FieldId);
-        break;
-      }
-    }
+    BroadcastPropertyChanged(Property);
   }
 
+  BroadcastChanged(TEXT("OnViewModelDataReceived"));
   bIsInDataCallback = false;
 }
 
@@ -1532,10 +1530,11 @@ void URiveViewModel::OnViewModelListSizeReceived(
     std::string Path,
     size_t ListSize)
 {
-  FUTF8ToTCHAR Conversion(Path.c_str());
-  FStructProperty* Property = FindFProperty<FStructProperty>(
-      GetClass(),
-      Conversion.Get());
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::OnViewModelListSizeReceived",
+      STAT_Rive_URiveViewModel_OnViewModelListSizeReceived);
+  const FString ListPath(UTF8_TO_TCHAR(Path.c_str()));
+  FStructProperty* Property = FindRiveProperty<FStructProperty>(ListPath);
   if (!Property)
   {
     UE_LOG(LogRive, Error, TEXT("Failed to find list property to update !"));
@@ -1549,38 +1548,69 @@ void URiveViewModel::OnViewModelListSizeReceived(
     return;
   }
   List->ListSize = static_cast<int32>(ListSize);
+  BroadcastPropertyChanged(Property);
+  BroadcastChanged(TEXT("OnViewModelListSizeReceived"));
+}
 
-  if (UBlueprintGeneratedClass* BlueprintClass = Cast<UBlueprintGeneratedClass>(
-          GetClass()))
+void URiveViewModel::BindChild(URiveViewModel* Child)
+{
+  if (Child == nullptr)
   {
-    for (int32 Index = 0; Index < BlueprintClass->FieldNotifies.Num(); ++Index)
-    {
-      UE::FieldNotification::FFieldId FieldId(
-          BlueprintClass->FieldNotifies[Index].GetFieldName(),
-          Index + BlueprintClass->FieldNotifiesStartBitNumber);
-      if (FieldId.GetName() == Property->GetName())
-      {
-        Delegates.Broadcast(this, FieldId);
-        break;
-      }
-    }
+    return;
+  }
+
+  FChildBinding& Binding = ChildBindings.FindOrAdd(Child);
+  if (Binding.Count++ == 0)
+  {
+    Binding.Handle = Child->ViewModelChanged.AddWeakLambda(this, [this]() {
+      BroadcastChanged(TEXT("Child"));
+    });
   }
 }
 
-void URiveViewModel::SetOwningArtboard(TWeakObjectPtr<URiveArtboard> Artboard)
+void URiveViewModel::UnbindChild(
+    TObjectKey<URiveViewModel> Child,
+    int32 Occurrences)
 {
-  // Direct set only. Nested view models track their owner through
-  // OwningViewModel, so there is no need to recurse here. This must only ever
-  // be called from URiveArtboard.
-  OwningArtboard = Artboard;
+  FChildBinding* Binding = ChildBindings.Find(Child);
+  if (Binding == nullptr || Occurrences <= 0)
+  {
+    return;
+  }
+
+  Binding->Count -= Occurrences;
+  if (Binding->Count > 0)
+  {
+    return;
+  }
+
+  if (URiveViewModel* BoundChild = Child.ResolveObjectPtr())
+  {
+    BoundChild->ViewModelChanged.Remove(Binding->Handle);
+  }
+  ChildBindings.Remove(Child);
 }
 
-void URiveViewModel::SetOwningViewModel(
-    TWeakObjectPtr<URiveViewModel> ViewModel)
+void URiveViewModel::SetPropertyChild(FName Property, URiveViewModel* Child)
 {
-  // Direct set only. UnsettleStateMachine walks up the ownership chain via
-  // OwningViewModel until it reaches the view model owned by the artboard.
-  OwningViewModel = ViewModel;
+  const TObjectKey<URiveViewModel> NewChild(Child);
+  if (const TObjectKey<URiveViewModel>* OldChild = PropertyChildren.Find(
+          Property))
+  {
+    if (*OldChild == NewChild)
+    {
+      return;
+    }
+    UnbindChild(*OldChild);
+  }
+
+  if (Child == nullptr)
+  {
+    PropertyChildren.Remove(Property);
+    return;
+  }
+  PropertyChildren.Add(Property, NewChild);
+  BindChild(Child);
 }
 
 void URiveViewModel::ClearPropertyMappings() { PropertyNameMap.Empty(); }
@@ -1646,6 +1676,9 @@ void URiveViewModel::BeginDestroy()
 
 void URiveViewModel::OnUpdatedField(UE::FieldNotification::FFieldId InFieldId)
 {
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::OnUpdatedField",
+      STAT_Rive_URiveViewModel_OnUpdatedField);
   auto Varient = InFieldId.ToVariant(this);
   if (!ensure(Varient.IsValid()))
   {
@@ -1667,7 +1700,7 @@ void URiveViewModel::OnUpdatedField(UE::FieldNotification::FFieldId InFieldId)
     return;
   }
 
-  UnsettleStateMachine(TEXT("OnUpdatedField"));
+  BroadcastChanged(TEXT("OnUpdatedField"));
 
   auto PropFName = Property->GetFName();
   auto PropNamePtr = GetPropertyMapping(PropFName);
@@ -1681,10 +1714,17 @@ void URiveViewModel::OnUpdatedField(UE::FieldNotification::FFieldId InFieldId)
         *PropFName.ToString());
     return;
   }
-  auto PropName = *PropNamePtr;
-  auto RiveRenderer = IRiveRendererModule::Get().GetRenderer();
-  check(RiveRenderer);
-  auto& Builder = RiveRenderer->GetCommandBuilder();
+  PushPropertyToRive(Property, *PropNamePtr);
+}
+
+void URiveViewModel::PushPropertyToRive(
+    const FProperty* Property,
+    const FString& PropName)
+{
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::PushPropertyToRive",
+      STAT_Rive_URiveViewModel_PushPropertyToRive);
+  auto& Builder = IRiveRendererModule::Get().GetCommandBuilder();
   if (auto StrProperty = CastField<FStrProperty>(Property))
   {
     const FString StringValue = StrProperty->GetPropertyValue_InContainer(this);
@@ -1732,9 +1772,11 @@ void URiveViewModel::OnUpdatedField(UE::FieldNotification::FFieldId InFieldId)
     auto ObjectClass = ObjectProperty->PropertyClass;
     auto Object = ObjectProperty->GetObjectPropertyValue_InContainer(this);
 
-    if (ObjectClass == URiveViewModel::StaticClass())
+    if (ObjectClass->IsChildOf<URiveViewModel>())
     {
-      if (URiveViewModel* ViewModelObject = Cast<URiveViewModel>(Object))
+      URiveViewModel* ViewModelObject = Cast<URiveViewModel>(Object);
+      SetPropertyChild(ObjectProperty->GetFName(), ViewModelObject);
+      if (ViewModelObject)
       {
         // Var was set.
         Builder.SetViewModelViewModel(
@@ -1822,6 +1864,204 @@ void URiveViewModel::OnUpdatedField(UE::FieldNotification::FFieldId InFieldId)
   }
 }
 
+void URiveViewModel::BroadcastFieldValueChanged(
+    UE::FieldNotification::FFieldId InFieldId)
+{
+  if (GetSchema() == nullptr)
+  {
+    OnUpdatedField(InFieldId);
+  }
+  if (InFieldId.IsValid())
+  {
+    Delegates.Broadcast(this, InFieldId);
+  }
+}
+
+const URiveViewModelSchema* URiveViewModel::GetSchema() const
+{
+  const URiveViewModelClass* Class = Cast<URiveViewModelClass>(GetClass());
+  return Class != nullptr ? Class->GetSchema() : nullptr;
+}
+
+UFunction* URiveViewModel::GetTriggerSignature()
+{
+  static UFunction* Signature = FindObjectChecked<UFunction>(
+      URiveViewModel::StaticClass()->GetOutermost(),
+      TEXT("RiveViewModelTriggered__DelegateSignature"));
+  return Signature;
+}
+
+FProperty* URiveViewModel::FindPropertyForRiveName(
+    const FString& RiveName) const
+{
+  if (const URiveViewModelSchema* Schema = GetSchema())
+  {
+    const FName PropertyName = Schema->FindPropertyName(RiveName);
+    return PropertyName.IsNone() ? nullptr
+                                 : GetClass()->FindPropertyByName(PropertyName);
+  }
+  return FindFProperty<FProperty>(GetClass(), *RiveName);
+}
+
+// FString equality ignores case, but Rive strings are case-sensitive.
+static bool AreValuesEqual(
+    const FProperty* Property,
+    const void* A,
+    const void* B)
+{
+  if (CastField<FStrProperty>(Property))
+  {
+    return static_cast<const FString*>(A)->Equals(
+        *static_cast<const FString*>(B),
+        ESearchCase::CaseSensitive);
+  }
+  return Property->Identical(A, B);
+}
+
+bool URiveViewModel::CommitPropertyValue(
+    FProperty* Property,
+    const void* Value,
+    const TCHAR* Context)
+{
+  void* Destination = Property->ContainerPtrToValuePtr<void>(this);
+  const URiveViewModelSchema* Schema = GetSchema();
+  if (Schema == nullptr)
+  {
+    Property->CopyCompleteValue(Destination, Value);
+    BroadcastChanged(Context);
+    BroadcastFieldValueChanged(GetFieldNotificationDescriptor().GetField(
+        GetClass(),
+        Property->GetFName()));
+    return true;
+  }
+
+  if (AreValuesEqual(Property, Destination, Value))
+  {
+    return true;
+  }
+  if (const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(
+          Property);
+      ObjectProperty != nullptr &&
+      ObjectProperty->PropertyClass->IsChildOf<URiveViewModel>())
+  {
+    SetPropertyChild(
+        Property->GetFName(),
+        Cast<URiveViewModel>(ObjectProperty->GetObjectPropertyValue(Value)));
+  }
+  Property->CopyCompleteValue(Destination, Value);
+  if (const FString* RiveName = Schema->FindRiveName(Property->GetFName()))
+  {
+    BroadcastChanged(Context);
+    PushPropertyToRive(Property, *RiveName);
+  }
+  BroadcastPropertyChanged(Property);
+  return true;
+}
+
+bool URiveViewModel::ApplyIncomingValue(FProperty* Property, const void* Value)
+{
+  void* Destination = Property->ContainerPtrToValuePtr<void>(this);
+  if (GetSchema() != nullptr && AreValuesEqual(Property, Destination, Value))
+  {
+    return false;
+  }
+  Property->CopyCompleteValue(Destination, Value);
+  return true;
+}
+
+void URiveViewModel::BroadcastPropertyChanged(const FProperty* Property)
+{
+  const UE::FieldNotification::FFieldId
+      FieldId = GetFieldNotificationDescriptor().GetField(
+          GetClass(),
+          Property->GetFName());
+  if (FieldId.IsValid())
+  {
+    Delegates.Broadcast(this, FieldId);
+  }
+}
+
+void URiveViewModel::SetGeneratedPropertyValue(
+    const UFunction* Setter,
+    const void* Value)
+{
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::SetGeneratedPropertyValue",
+      STAT_Rive_URiveViewModel_SetGeneratedPropertyValue);
+  const URiveViewModelClass* Class = Cast<URiveViewModelClass>(
+      Setter->GetOwnerClass());
+  FProperty* Property = Class != nullptr ? Class->FindSetterProperty(Setter)
+                                         : nullptr;
+  if (Property == nullptr)
+  {
+    UE_LOG(
+        LogRive,
+        Error,
+        TEXT("No property for generated setter %s on view model %s"),
+        *Setter->GetName(),
+        *GetName());
+    return;
+  }
+
+  CommitPropertyValue(Property, Value, TEXT("GeneratedSetter"));
+}
+
+void URiveViewModel::FireGeneratedTrigger(const UFunction* Fire)
+{
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::FireGeneratedTrigger",
+      STAT_Rive_URiveViewModel_FireGeneratedTrigger);
+  const URiveViewModelClass* Class = Cast<URiveViewModelClass>(
+      Fire->GetOwnerClass());
+  const FMulticastDelegateProperty*
+      Property = Class != nullptr ? CastField<FMulticastDelegateProperty>(
+                                        Class->FindTriggerProperty(Fire))
+                                  : nullptr;
+  const FString* TriggerName = Property != nullptr && Class->GetSchema()
+                                   ? Class->GetSchema()->FindRiveName(
+                                         Property->GetFName())
+                                   : nullptr;
+  if (TriggerName == nullptr)
+  {
+    UE_LOG(
+        LogRive,
+        Error,
+        TEXT("No trigger for generated function %s on view model %s"),
+        *Fire->GetName(),
+        *GetName());
+    return;
+  }
+
+  IgnoredTriggerCallbacks.Add(Property->GetFName());
+  SendTrigger(*TriggerName);
+  BroadcastGeneratedTrigger(Property, *TriggerName);
+}
+
+void URiveViewModel::BroadcastGeneratedTrigger(
+    const FMulticastDelegateProperty* Property,
+    const FString& TriggerName)
+{
+  struct FTriggerParams
+  {
+    URiveViewModel* TriggeredViewModel;
+  };
+  FTriggerParams Params{this};
+  if (auto Delegate = Property->GetMulticastDelegate(
+          Property->ContainerPtrToValuePtr<void>(this)))
+  {
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+    Delegate->ProcessMulticastDelegate<UObject>(&Params);
+#else
+    Delegate->ProcessDelegate<UObject>(&Params);
+#endif
+  }
+  if (URiveTriggerDelegate* TriggerDelegate = TriggerDelegates.FindRef(
+          TriggerName))
+  {
+    TriggerDelegate->OnTrigger.Broadcast(this, TriggerName);
+  }
+}
+
 bool URiveViewModel::RemoveFieldValueChangedDelegate(
     FFieldNotificationId InFieldId,
     const FFieldValueChangedDynamicDelegate& InDelegate)
@@ -1832,9 +2072,7 @@ bool URiveViewModel::RemoveFieldValueChangedDelegate(
 
 void URiveViewModel::ClearListData(const FString& ListPath)
 {
-  FStructProperty* Property = FindFProperty<FStructProperty>(
-      GetClass(),
-      *ListPath);
+  FStructProperty* Property = FindRiveProperty<FStructProperty>(ListPath);
   if (!Property)
   {
     UE_LOG(LogRive, Error, TEXT("Failed to find list property to update !"));
@@ -1852,21 +2090,27 @@ void URiveViewModel::ClearListData(const FString& ListPath)
     return;
   }
 
+  for (URiveViewModel* Item : List->ViewModels)
+  {
+    UnbindChild(Item);
+  }
   List->ViewModels.Empty();
 }
 
-void URiveViewModel::UpdateListWithViewModelData(
+int32 URiveViewModel::UpdateListWithViewModelData(
     const FString& ListPath,
     URiveViewModel* Value,
-    bool bRemove)
+    bool bRemove,
+    bool bRemoveAll)
 {
-  FStructProperty* Property = FindFProperty<FStructProperty>(
-      GetClass(),
-      *ListPath);
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::UpdateListWithViewModelData",
+      STAT_Rive_URiveViewModel_UpdateListWithViewModelData);
+  FStructProperty* Property = FindRiveProperty<FStructProperty>(ListPath);
   if (!Property)
   {
     UE_LOG(LogRive, Error, TEXT("Failed to find list property to update !"));
-    return;
+    return 0;
   }
 
   FRiveList* List = Property->ContainerPtrToValuePtr<FRiveList>(this);
@@ -1877,39 +2121,35 @@ void URiveViewModel::UpdateListWithViewModelData(
         Error,
         TEXT(
             "URiveViewModel::UpdateListWithViewModelData Failed to find list property to update !"));
-    return;
+    return 0;
   }
   if (bRemove)
   {
-    List->ViewModels.Remove(Value);
+    return bRemoveAll ? List->ViewModels.Remove(Value)
+                      : List->ViewModels.RemoveSingle(Value);
   }
-  else
-  {
-    List->ViewModels.Add(Value);
-  }
+  List->ViewModels.Add(Value);
+  return 1;
 }
 
-void URiveViewModel::UnsettleStateMachine(const TCHAR* Context) const
+void URiveViewModel::BroadcastChanged(const TCHAR* Context)
 {
-  // Nested view models unsettle through their owning view model, walking up
-  // the ownership chain until a view model owned directly by an artboard is
-  // reached.
-  if (auto StrongViewModel = OwningViewModel.Pin(); StrongViewModel.IsValid())
+  RIVE_SCOPE_COUNTER(
+      "URiveViewModel::BroadcastChanged",
+      STAT_Rive_URiveViewModel_BroadcastChanged);
+  if (bIsBroadcastingChanged)
   {
-    StrongViewModel->UnsettleStateMachine(Context);
+    return;
   }
-  else if (auto StrongArtboard = OwningArtboard.Pin(); StrongArtboard.IsValid())
-  {
-    StrongArtboard->UnsettleStateMachine();
-  }
-  else
-  {
-    UE_LOG(
-        LogRive,
-        VeryVerbose,
-        TEXT("Failed to unsettle view models artboard state machine %s"),
-        Context);
-  }
+
+  UE_LOG(
+      LogRive,
+      VeryVerbose,
+      TEXT("View model %s changed: %s"),
+      *GetName(),
+      Context);
+  TGuardValue<bool> Guard(bIsBroadcastingChanged, true);
+  ViewModelChanged.Broadcast();
 }
 
 void URiveViewModel::FFieldNotificationClassDescriptor::ForEachField(
@@ -1917,7 +2157,21 @@ void URiveViewModel::FFieldNotificationClassDescriptor::ForEachField(
     TFunctionRef<bool(::UE::FieldNotification::FFieldId FieldId)> Callback)
     const
 {
-  if (const UBlueprintGeneratedClass*
+  if (const URiveViewModelClass* SchemaClass = Cast<const URiveViewModelClass>(
+          Class))
+  {
+    const TArray<FName>& FieldNotifies = SchemaClass->GetFieldNotifies();
+    for (int32 Index = 0; Index < FieldNotifies.Num(); ++Index)
+    {
+      if (!Callback(
+              UE::FieldNotification::FFieldId(FieldNotifies[Index], Index)))
+      {
+        return;
+      }
+    }
+  }
+  else if (
+      const UBlueprintGeneratedClass*
           BPClass = Cast<const UBlueprintGeneratedClass>(Class))
   {
     BPClass->ForEachFieldNotify(Callback, true);

@@ -40,6 +40,11 @@ protected:
   {
     return nullptr;
   }
+
+  virtual UEnum* FindViewModelSourceEnum(const URiveFile* RiveFile) const
+  {
+    return nullptr;
+  }
   virtual int GetIndexFromSelection(const FString& Selection);
   virtual FViewModelDefinition* GetViewModelDefinitionFromIndex(int Index)
   {

@@ -16,11 +16,19 @@ struct FViewModelDefinition;
 struct RIVEEDITOR_API FRiveBlueprintGeneration
 {
   // Generates every enum and view model class for File under FolderPath
-  // and registers the classes on the file.
-  static void GenerateForFile(
+  // and registers the classes on the file. Refuses, and generates nothing,
+  // when FindRedirectedTargets finds any.
+  static bool GenerateForFile(
       URiveFile* File,
       const FString& FolderPath,
       bool bSave = true);
+
+  // "Old -> New" for each class, enum or package GenerateForFile would write
+  // that a [CoreRedirects] entry already sends elsewhere, as left by
+  // converting the file to schemas.
+  static TArray<FString> FindRedirectedTargets(
+      const URiveFile* File,
+      const FString& FolderPath);
 
   static UEnum* GenerateEnum(
       const FString& FolderPath,

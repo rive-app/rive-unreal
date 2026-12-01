@@ -30,6 +30,8 @@ public:
 protected:
   virtual UEnum* GenerateViewModelSourceEnum(
       TObjectPtr<URiveFile> RiveFile) override;
+  virtual UEnum* FindViewModelSourceEnum(
+      const URiveFile* RiveFile) const override;
   virtual int GetIndexFromSelection(const FString& Selection) override;
   virtual UEdGraphPin* GetTargetPinForViewModelSource(
       const UK2Node* Node) override;

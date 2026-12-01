@@ -5,6 +5,8 @@
 #include "CoreMinimal.h"
 #include "INotifyFieldValueChanged.h"
 #include "UObject/Object.h"
+#include "UObject/ObjectKey.h"
+#include "UObject/ObjectKey.h"
 #include "RiveCommandBuilder.h"
 #include "FieldNotificationDelegate.h"
 #include "RiveInternalTypes.h"
@@ -38,6 +40,18 @@ struct FRiveList
 };
 
 class URiveTriggerDelegate;
+class URiveViewModelSchema;
+class FRiveViewModelListener;
+
+struct RIVE_API FRiveViewModelListenerDeleter
+{
+  void operator()(FRiveViewModelListener* Listener) const;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(
+    FRiveViewModelTriggered,
+    URiveViewModel*,
+    TriggeredViewModel);
 
 /**
  *
@@ -281,14 +295,7 @@ public:
 
   /** Broadcast to the registered delegate that the FieldId value changed. */
   virtual void BroadcastFieldValueChanged(
-      UE::FieldNotification::FFieldId InFieldId) override
-  {
-    OnUpdatedField(InFieldId);
-    if (InFieldId.IsValid())
-    {
-      Delegates.Broadcast(this, InFieldId);
-    }
-  }
+      UE::FieldNotification::FFieldId InFieldId) override;
 
   struct FFieldNotificationClassDescriptor
       : public UE::FieldNotification::IClassDescriptor
@@ -318,10 +325,8 @@ public:
       rive::CommandQueue::ViewModelInstanceData Data);
   void OnViewModelListSizeReceived(std::string Path, size_t ListSize);
 
-  // Directly sets the view model that owns this view model. Every location
-  // that nests a view model should call this so that state machine unsettle
-  // requests can propagate up the ownership chain to the owning artboard.
-  void SetOwningViewModel(TWeakObjectPtr<URiveViewModel> ViewModel);
+  DECLARE_MULTICAST_DELEGATE(FOnViewModelChanged);
+  FOnViewModelChanged& OnViewModelChanged() { return ViewModelChanged; }
 
   FORCEINLINE void SetViewModelDefinition(
       const FViewModelDefinition& InViewModelDefinition)
@@ -338,21 +343,27 @@ public:
   void SetPropertyMapping(const FName& InName, const FString& InPropertyName);
 
   const FString* GetPropertyMapping(const FName& InName) const;
+  virtual ~URiveViewModel() override;
   virtual void BeginDestroy() override;
+
+  // Null for view models whose class is a legacy generated Blueprint.
+  const URiveViewModelSchema* GetSchema() const;
+
+  static UFunction* GetTriggerSignature();
+
+  void SetGeneratedPropertyValue(const UFunction* Setter, const void* Value);
+
+  void FireGeneratedTrigger(const UFunction* Fire);
+
+#if WITH_EDITOR
+  // Hands this view model's Rive instance to Replacement, which takes its
+  // place when the schema class is regenerated. Field notify bindings are not
+  // carried over.
+  void TransferTo(URiveViewModel* Replacement);
+#endif
 
 protected:
   void OnUpdatedField(UE::FieldNotification::FFieldId InFieldId);
-
-  // This is used to unsettle the state machine when a property is updated.
-  // Only set for a root view model that is owned directly by an artboard.
-  UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Rive)
-  TWeakObjectPtr<URiveArtboard> OwningArtboard;
-
-  // Set for nested view models to point at the view model that owns them.
-  // Used to walk up the ownership chain to the owning artboard when
-  // unsettling the state machine.
-  UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Rive)
-  TWeakObjectPtr<URiveViewModel> OwningViewModel;
 
   // Set when the blueprint is generated
   UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Rive)
@@ -371,7 +382,6 @@ private:
   // on that property.
   void SetNestedViewModel(
       URiveFile* OwningFile,
-      UBlueprintGeneratedClass* GeneratedClass,
       const FRivePropertyData& PropertyDefinition,
       const FString& ViewModelType,
       const FString& ViewModelInstanceName);
@@ -387,14 +397,41 @@ private:
       FFieldNotificationId FieldId,
       const FFieldValueChangedDynamicDelegate& Delegate);
 
+  FProperty* FindPropertyForRiveName(const FString& RiveName) const;
+
+  template <typename T> T* FindRiveProperty(const FString& RiveName) const
+  {
+    return CastField<T>(FindPropertyForRiveName(RiveName));
+  }
+
+  bool CommitPropertyValue(
+      FProperty* Property,
+      const void* Value,
+      const TCHAR* Context);
+
+  void PushPropertyToRive(const FProperty* Property, const FString& RiveName);
+
+  void BroadcastPropertyChanged(const FProperty* Property);
+
+  bool ApplyIncomingValue(FProperty* Property, const void* Value);
+
+  void SendTrigger(const FString& TriggerName);
+
+  void BroadcastGeneratedTrigger(
+      const FMulticastDelegateProperty* Property,
+      const FString& TriggerName);
+
   void ClearListData(const FString& ListPath);
 
-  void UpdateListWithViewModelData(
+  int32 UpdateListWithViewModelData(
       const FString& ListPath,
       URiveViewModel* Value,
-      bool bRemove);
+      bool bRemove,
+      bool bRemoveAll = true);
 
   rive::ViewModelInstanceHandle NativeViewModelInstance = RIVE_NULL_HANDLE;
+
+  TUniquePtr<FRiveViewModelListener, FRiveViewModelListenerDeleter> Listener;
 
   // Map of every rive handle to view model instance. This is used to lookup
   // an existing view model instance for liststs or other callbacks that use
@@ -412,12 +449,21 @@ private:
   // Used for triggers so that we don't accidentally call the delegate twice.
   TArray<FName> IgnoredTriggerCallbacks;
 
-  // Directly sets the artboard that owns this view model. This must only ever
-  // be called from URiveArtboard; every other location sets the owning view
-  // model instead.
-  void SetOwningArtboard(TWeakObjectPtr<URiveArtboard> Artboard);
+  struct FChildBinding
+  {
+    FDelegateHandle Handle;
+    int32 Count = 0;
+  };
 
-  void UnsettleStateMachine(const TCHAR* Context) const;
+  void BindChild(URiveViewModel* Child);
+  void UnbindChild(TObjectKey<URiveViewModel> Child, int32 Occurrences = 1);
+  void SetPropertyChild(FName Property, URiveViewModel* Child);
+  void BroadcastChanged(const TCHAR* Context);
+
+  FOnViewModelChanged ViewModelChanged;
+  TMap<TObjectKey<URiveViewModel>, FChildBinding> ChildBindings;
+  TMap<FName, TObjectKey<URiveViewModel>> PropertyChildren;
+  bool bIsBroadcastingChanged = false;
 
   // Checked in SetTrigger to make sure we don't infinite recurse when a
   // trigger is fired from the riv state machine

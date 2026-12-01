@@ -2,6 +2,7 @@
 
 #include "RiveBlueprintGeneration.h"
 
+#include "Stats/RiveEditorStats.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "EdGraphSchema_K2.h"
 #include "FileHelpers.h"
@@ -19,6 +20,7 @@
 #include "Rive/RiveFile.h"
 #include "Rive/RiveViewModel.h"
 #include "ScopedTransaction.h"
+#include "UObject/CoreRedirects.h"
 #include "UObject/SavePackage.h"
 
 static FName RiveDataTypeToPinCatagory(ERiveDataType DataType)
@@ -58,16 +60,41 @@ static FName RiveDataTypeToPinCatagory(ERiveDataType DataType)
   return "None";
 }
 
+static FString GetEnumName(const FEnumDefinition& Definition)
+{
+  return TEXT("E") + ObjectTools::SanitizeObjectName(Definition.Name);
+}
+
+static FString GetEnumPackage(
+    const FString& FolderPath,
+    const FEnumDefinition& Definition)
+{
+  return UPackageTools::SanitizePackageName(
+      FolderPath + "/" + GetEnumName(Definition));
+}
+
+static FString GetBlueprintName(const FViewModelDefinition& Definition)
+{
+  return ObjectTools::SanitizeObjectName(Definition.Name);
+}
+
+static FString GetBlueprintPackage(
+    const FString& FolderPath,
+    const FViewModelDefinition& Definition)
+{
+  const FString BlueprintName = GetBlueprintName(Definition);
+  FString PackageName = FolderPath;
+  PackageName.PathAppend(*BlueprintName, BlueprintName.Len());
+  return UPackageTools::SanitizePackageName(PackageName);
+}
+
 UEnum* FRiveBlueprintGeneration::GenerateEnum(
     const FString& FolderPath,
     const FEnumDefinition& EnumDefinition,
     bool bSave)
 {
-  FString EnumName = TEXT("E") +
-                     ObjectTools::SanitizeObjectName(EnumDefinition.Name);
-  FString PackageName = FolderPath + "/" + EnumName;
-  FString SanitizedPackageName = UPackageTools::SanitizePackageName(
-      PackageName);
+  FString EnumName = GetEnumName(EnumDefinition);
+  FString SanitizedPackageName = GetEnumPackage(FolderPath, EnumDefinition);
   UPackage* FolderPackage = FindPackage(nullptr, *SanitizedPackageName);
   if (!FolderPackage && FPackageName::DoesPackageExist(SanitizedPackageName))
   {
@@ -182,12 +209,10 @@ UBlueprint* FRiveBlueprintGeneration::GenerateViewModelBlueprint(
     const TArray<UEnum*>& Enums,
     bool bSave)
 {
-  FString BlueprintName = ObjectTools::SanitizeObjectName(
-      ViewModelDefinition.Name);
-  FString PackageName = FolderPath;
-  PackageName.PathAppend(*BlueprintName, BlueprintName.Len());
-  FString SanitizedPackageName = UPackageTools::SanitizePackageName(
-      PackageName);
+  FString BlueprintName = GetBlueprintName(ViewModelDefinition);
+  FString SanitizedPackageName = GetBlueprintPackage(
+      FolderPath,
+      ViewModelDefinition);
   UPackage* FolderPackage = FindPackage(nullptr, *SanitizedPackageName);
   if (!FolderPackage && FPackageName::DoesPackageExist(SanitizedPackageName))
   {
@@ -483,11 +508,73 @@ UBlueprint* FRiveBlueprintGeneration::GenerateViewModelBlueprint(
   return nullptr;
 }
 
-void FRiveBlueprintGeneration::GenerateForFile(
+static void AddIfRedirected(
+    ECoreRedirectFlags Type,
+    const FString& Path,
+    TArray<FString>& OutRedirected)
+{
+  const FCoreRedirectObjectName Old(Path);
+  const FCoreRedirectObjectName New = FCoreRedirects::GetRedirectedName(
+      Type,
+      Old);
+  if (New != Old)
+  {
+    OutRedirected.Add(
+        FString::Printf(TEXT("%s -> %s"), *Path, *New.ToString()));
+  }
+}
+
+TArray<FString> FRiveBlueprintGeneration::FindRedirectedTargets(
+    const URiveFile* File,
+    const FString& FolderPath)
+{
+  TArray<FString> Redirected;
+  for (const FEnumDefinition& Definition : File->EnumDefinitions)
+  {
+    const FString Package = GetEnumPackage(FolderPath, Definition);
+    AddIfRedirected(ECoreRedirectFlags::Type_Package, Package, Redirected);
+    AddIfRedirected(
+        ECoreRedirectFlags::Type_Enum,
+        Package + TEXT(".") + GetEnumName(Definition),
+        Redirected);
+  }
+  for (const FViewModelDefinition& Definition : File->ViewModelDefinitions)
+  {
+    const FString Package = GetBlueprintPackage(FolderPath, Definition);
+    AddIfRedirected(ECoreRedirectFlags::Type_Package, Package, Redirected);
+    AddIfRedirected(
+        ECoreRedirectFlags::Type_Class,
+        Package + TEXT(".") + GetBlueprintName(Definition) + TEXT("_C"),
+        Redirected);
+  }
+  return Redirected;
+}
+
+bool FRiveBlueprintGeneration::GenerateForFile(
     URiveFile* RiveFile,
     const FString& FolderPath,
     bool bSave)
 {
+  RIVE_EDITOR_SCOPE_COUNTER(
+      "FRiveBlueprintGeneration::GenerateForFile",
+      STAT_Rive_FRiveBlueprintGeneration_GenerateForFile);
+  const TArray<FString> Redirected = FindRedirectedTargets(
+      RiveFile,
+      FolderPath);
+  if (!Redirected.IsEmpty())
+  {
+    UE_LOG(
+        LogRiveEditor,
+        Error,
+        TEXT("Not generating view model Blueprints for %s: it was converted "
+             "to view model schemas, and [CoreRedirects] in the project's "
+             "config send these elsewhere: %s. Import it without "
+             "Rive.ViewModels.UseLegacyBlueprints, or remove those "
+             "redirects to use legacy Blueprints again."),
+        *RiveFile->GetName(),
+        *FString::Join(Redirected, TEXT("; ")));
+    return false;
+  }
   const FScopedTransaction Transaction(NSLOCTEXT(
       "RiveFileFactory",
       "GenerateBlueprintsForFile",
@@ -549,7 +636,7 @@ void FRiveBlueprintGeneration::GenerateForFile(
   // 3. Ensure everything was Saved to disk.
   if (!bSave)
   {
-    return;
+    return true;
   }
   const bool bPromptUserToSave = false;
   const bool bSaveMapPackages = true;
@@ -564,4 +651,5 @@ void FRiveBlueprintGeneration::GenerateForFile(
       bFastSave,
       bNotifyNoPackagesSaved,
       bCanBeDeclined);
+  return true;
 }

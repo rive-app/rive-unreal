@@ -2,11 +2,11 @@
 
 #pragma once
 
-#if ENGINE_MAJOR_VERSION > 5 ||                                                \
-    (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8)
 #include "Stats/Stats.h"
-#else
-#include "Stats/Stats2.h"
-#endif
 
 DECLARE_STATS_GROUP(TEXT("RiveEditor"), STATGROUP_RiveEditor, STATCAT_Advanced);
+
+// A STATGROUP_RiveEditor cycle counter plus a named event for Insights.
+#define RIVE_EDITOR_SCOPE_COUNTER(Name, Stat)                                  \
+  SCOPED_NAMED_EVENT_TEXT(TEXT(Name), FColor::White);                          \
+  DECLARE_SCOPE_CYCLE_COUNTER(TEXT(Name), Stat, STATGROUP_RiveEditor)
