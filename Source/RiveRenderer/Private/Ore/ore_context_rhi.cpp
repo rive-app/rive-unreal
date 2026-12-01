@@ -79,6 +79,7 @@ OreContextRHI::OreContextRHI() : Context(nullptr)
   f.colorBufferFloat = GPixelFormats[PF_A32B32G32R32F].Supported &&
                        GPixelFormats[PF_FloatRGBA].Supported;
   f.colorBufferHalfFloat = GPixelFormats[PF_FloatRGBA].Supported;
+  f.colorBufferPackedFloat = GPixelFormats[PF_FloatR11G11B10].Supported;
   f.perTargetBlend = GSupportsSeparateRenderTargetBlendState;
   f.perTargetWriteMask = GSupportsSeparateRenderTargetBlendState;
   f.textureViewSampling = GRHISupportsTextureViews;
@@ -93,7 +94,9 @@ OreContextRHI::OreContextRHI() : Context(nullptr)
   f.etc2 = GPixelFormats[PF_ETC2_RGB].Supported;
   f.astc = GPixelFormats[PF_ASTC_4x4].Supported;
 
-  f.maxColorAttachments = MaxSimultaneousRenderTargets;
+  f.maxColorAttachments = FMath::Min<uint32>(
+      MaxSimultaneousRenderTargets,
+      rive::ore::kMaxColorAttachments);
   f.maxTextureSize2D = GMaxTextureDimensions;
   f.maxTextureSizeCube = GMaxCubeTextureDimensions;
   f.maxTextureSize3D = GMaxVolumeTextureDimensions;
