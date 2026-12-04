@@ -29,6 +29,7 @@ struct RHICapabilities
   bool bSupportsPixelShaderUAVs = true;
   bool bSupportsTypedUAVLoads = false;
   bool bSupportsRasterOrderViews = false;
+  bool bSupportsCompute = false;
 
   FString AsString() const;
 };

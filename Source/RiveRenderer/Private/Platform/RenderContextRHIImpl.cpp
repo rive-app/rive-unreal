@@ -621,6 +621,8 @@ RHICapabilities::RHICapabilities()
 #endif
   // Typed is the default everywhere modern unreal supports.
   bSupportsTypedUAVLoads = true;
+
+  bSupportsCompute = GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5;
 }
 
 template <typename DataType>
@@ -799,10 +801,12 @@ FString RHICapabilities::AsString() const
   return FString::Printf(
       TEXT("{ bSupportsPixelShaderUAVs %i,"
            " bSupportsTypedUAVLoads %i, "
-           "bSupportsRasterOrderViews %i}"),
+           "bSupportsRasterOrderViews %i, "
+           "bSupportsCompute %i}"),
       bSupportsPixelShaderUAVs,
       bSupportsTypedUAVLoads,
-      bSupportsRasterOrderViews);
+      bSupportsRasterOrderViews,
+      bSupportsCompute);
 }
 
 RenderTargetRHI::RenderTargetRHI(
@@ -1283,6 +1287,7 @@ RenderContextRHIImpl::RenderContextRHIImpl(
   m_platformFeatures.maxTextureSize = GMaxTextureDimensions;
   m_platformFeatures.supportsClipScissor = CVarUseClipScissor
                                                .GetValueOnAnyThread() != 0;
+  m_platformFeatures.supportsCompute = m_capabilities.bSupportsCompute;
   m_platformFeatures.supportsTextureCompressionBC = false;
   m_platformFeatures.supportsTextureCompressionASTC = false;
   m_platformFeatures
