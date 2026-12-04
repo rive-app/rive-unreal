@@ -558,49 +558,25 @@ IMPLEMENT_GLOBAL_SHADER(
 
 IMPLEMENT_GLOBAL_SHADER(
     FRiveRDGPolarStrokeMSAAVertexShader,
-    "/Plugin/Rive/Private/Rive/draw_depthstencil_polar_stroke.usf",
-    GLSL_drawVertexMain,
-    SF_Vertex);
-
-IMPLEMENT_GLOBAL_SHADER(
-    FRiveRDGHairlineStrokeMSAAVertexShader,
-    "/Plugin/Rive/Private/Rive/draw_depthstencil_hairline_stroke.usf",
+    "/Plugin/Rive/Private/Rive/draw_depthstencil_stroke.usf",
     GLSL_drawVertexMain,
     SF_Vertex);
 
 IMPLEMENT_GLOBAL_SHADER(
     FRiveRDGPolarStrokeMSAAPixelShader,
-    "/Plugin/Rive/Private/Rive/draw_depthstencil_polar_stroke.usf",
+    "/Plugin/Rive/Private/Rive/draw_depthstencil_stroke.usf",
     GLSL_drawFragmentMain,
     SF_Pixel);
 
 IMPLEMENT_GLOBAL_SHADER(
     FRiveRDGPolarStrokeMSAASubpassPixelShader,
-    "/Plugin/Rive/Private/Rive/draw_depthstencil_polar_stroke.usf",
+    "/Plugin/Rive/Private/Rive/draw_depthstencil_stroke.usf",
     GLSL_drawFragmentMain,
     SF_Pixel);
 
 IMPLEMENT_GLOBAL_SHADER(
     FRiveRDGPolarStrokeMSAAUavPixelShader,
-    "/Plugin/Rive/Private/Rive/draw_depthstencil_polar_stroke.usf",
-    GLSL_drawFragmentMain,
-    SF_Pixel);
-
-IMPLEMENT_GLOBAL_SHADER(
-    FRiveRDGHairlineStrokeMSAAPixelShader,
-    "/Plugin/Rive/Private/Rive/draw_depthstencil_hairline_stroke.usf",
-    GLSL_drawFragmentMain,
-    SF_Pixel);
-
-IMPLEMENT_GLOBAL_SHADER(
-    FRiveRDGHairlineStrokeMSAASubpassPixelShader,
-    "/Plugin/Rive/Private/Rive/draw_depthstencil_hairline_stroke.usf",
-    GLSL_drawFragmentMain,
-    SF_Pixel);
-
-IMPLEMENT_GLOBAL_SHADER(
-    FRiveRDGHairlineStrokeMSAAUavPixelShader,
-    "/Plugin/Rive/Private/Rive/draw_depthstencil_hairline_stroke.usf",
+    "/Plugin/Rive/Private/Rive/draw_depthstencil_stroke.usf",
     GLSL_drawFragmentMain,
     SF_Pixel);
 

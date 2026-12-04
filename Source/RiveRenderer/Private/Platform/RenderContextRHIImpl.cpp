@@ -122,8 +122,6 @@ static const FString NameForDrawType(rive::gpu::DrawType InDrawType)
       return TEXT("depthStrokes");
     case rive::gpu::DrawType::depthAAStrokes:
       return TEXT("depthAAStrokes");
-    case rive::gpu::DrawType::depthAAOuterHairline:
-      return TEXT("depthAAOuterHairline");
     case rive::gpu::DrawType::interiorTriangulation:
       return TEXT("interiorTriangulation");
     case rive::gpu::DrawType::clipReset:
@@ -354,14 +352,9 @@ FStaticResourceDataView GDSOuterCubicFillIndices(
     kDSOuterCubicFillIndexCount * sizeof(uint16_t));
 constexpr static uint32_t kDSStrokeIndexCount = DSStrokePatchMaxReps *
                                                 DSStrokePatchIndexCount;
-constexpr static uint32_t kDSAAStrokeIndexCount = DSAAStrokePatchMaxReps *
-                                                  DSAAStrokePatchIndexCount;
 FStaticResourceDataView GDSStrokeIndices(
     *GPatchIndices + DSStrokePatchBaseIndex,
     kDSStrokeIndexCount * sizeof(uint16_t));
-FStaticResourceDataView GDSAAStrokeIndices(
-    *GPatchIndices + DSAAStrokePatchBaseIndex,
-    kDSAAStrokeIndexCount * sizeof(uint16_t));
 // clang format does weird things to this so turn it off
 // clang-format off
 static TAutoConsoleVariable<int32> CVarUseSubpassLoad(
@@ -1440,11 +1433,6 @@ RenderContextRHIImpl::RenderContextRHIImpl(
       TEXT("rive.DSStrokeIndexBuffer"),
       EBufferUsageFlags::IndexBuffer,
       GDSStrokeIndices);
-  m_dsAAStrokeIndexBuffer = makeSimpleImmutableBuffer<uint16_t>(
-      CommandListImmediate,
-      TEXT("rive.DSAAStrokeIndexBuffer"),
-      EBufferUsageFlags::IndexBuffer,
-      GDSAAStrokeIndices);
 
   m_tessSpanIndexBuffer = makeSimpleImmutableBuffer<uint16_t>(
       CommandListImmediate,
@@ -2914,7 +2902,6 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
                dsMidpointFanFillIndexBuffer = m_dsMidpointFanFillIndexBuffer,
                dsOuterCubicFillIndexBuffer = m_dsOuterCubicFillIndexBuffer,
                dsStrokeIndexBuffer = m_dsStrokeIndexBuffer,
-               dsAAStrokeIndexBuffer = m_dsAAStrokeIndexBuffer,
                triangleBuffer,
                Viewport,
                Scissor,
@@ -3100,16 +3087,11 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
 
                     case DrawType::depthStrokes:
                     case DrawType::depthAAStrokes:
-                    case DrawType::depthAAOuterHairline:
                     {
                       const FString& PassName = NameForDrawType(
                           batch->drawType);
 
-                      CommonPassParameters
-                          .IndexBuffer = batch->drawType ==
-                                                 DrawType::depthAAStrokes
-                                             ? dsAAStrokeIndexBuffer
-                                             : dsStrokeIndexBuffer;
+                      CommonPassParameters.IndexBuffer = dsStrokeIndexBuffer;
 
                       AddDrawMSAAFillsPass(
                           RHICmdList,
@@ -3535,7 +3517,6 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
           case DrawType::stencilOuterCubicCover:
           case DrawType::depthStrokes:
           case DrawType::depthAAStrokes:
-          case DrawType::depthAAOuterHairline:
           case DrawType::clipReset:
             RIVE_UNREACHABLE();
         }
@@ -3817,7 +3798,6 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
           case DrawType::stencilOuterCubicCover:
           case DrawType::depthStrokes:
           case DrawType::depthAAStrokes:
-          case DrawType::depthAAOuterHairline:
           case DrawType::clipReset:
             RIVE_UNREACHABLE();
         }

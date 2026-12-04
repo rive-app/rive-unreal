@@ -1125,27 +1125,6 @@ public:
   }
 };
 
-class FRiveRDGHairlineStrokeMSAAVertexShader : public FRiveBaseVertexShader
-{
-public:
-  DECLARE_EXPORTED_GLOBAL_SHADER(
-      FRiveRDGHairlineStrokeMSAAVertexShader,
-      RIVESHADERS_API);
-  SHADER_USE_PARAMETER_STRUCT(
-      FRiveRDGHairlineStrokeMSAAVertexShader,
-      FRiveBaseVertexShader);
-  using FParameters = FRiveMSAAVertexDrawUniforms;
-
-  USE_ATOMIC_VERTEX_PERMUTATIONS
-
-  static void ModifyCompilationEnvironment(
-      const FShaderPermutationParameters& Parameters,
-      FShaderCompilerEnvironment& Environment)
-  {
-    ModifyMSAAPathVertexShaderEnvironment(Parameters, Environment);
-  }
-};
-
 class FRiveRDGPolarStrokeMSAAPixelShader : public FRiveBasePixelShader
 {
 public:
@@ -1164,27 +1143,6 @@ public:
   {
     return ShouldCompilePixelMSAAPermutation<
         FRiveRDGPolarStrokeMSAAPixelShader>(Parameters);
-  }
-};
-
-class FRiveRDGHairlineStrokeMSAAPixelShader : public FRiveBasePixelShader
-{
-public:
-  DECLARE_EXPORTED_GLOBAL_SHADER(
-      FRiveRDGHairlineStrokeMSAAPixelShader,
-      RIVESHADERS_API);
-  SHADER_USE_PARAMETER_STRUCT(
-      FRiveRDGHairlineStrokeMSAAPixelShader,
-      FRiveBasePixelShader);
-  using FParameters = FRiveMSAAPixelDrawUniforms;
-
-  USE_ATOMIC_PIXEL_PERMUTATIONS
-
-  static bool ShouldCompilePermutation(
-      const FShaderPermutationParameters& Parameters)
-  {
-    return ShouldCompilePixelMSAAPermutation<
-        FRiveRDGHairlineStrokeMSAAPixelShader>(Parameters);
   }
 };
 
@@ -1276,9 +1234,6 @@ RIVE_MSAA_SUBPASS_PIXEL_SHADER(
 RIVE_MSAA_SUBPASS_PIXEL_SHADER(
     FRiveRDGPolarStrokeMSAASubpassPixelShader,
     FRiveRDGPolarStrokeMSAAPixelShader)
-RIVE_MSAA_SUBPASS_PIXEL_SHADER(
-    FRiveRDGHairlineStrokeMSAASubpassPixelShader,
-    FRiveRDGHairlineStrokeMSAAPixelShader)
 
 RIVESHADERS_API bool RivePlatformSupportsPixelShaderUAVs(
     const FShaderPermutationParameters& Parameters);
@@ -1332,9 +1287,6 @@ RIVE_MSAA_UAV_PIXEL_SHADER(
 RIVE_MSAA_UAV_PIXEL_SHADER(
     FRiveRDGPolarStrokeMSAAUavPixelShader,
     FRiveRDGPolarStrokeMSAAPixelShader)
-RIVE_MSAA_UAV_PIXEL_SHADER(
-    FRiveRDGHairlineStrokeMSAAUavPixelShader,
-    FRiveRDGHairlineStrokeMSAAPixelShader)
 
 // Atlas Render
 

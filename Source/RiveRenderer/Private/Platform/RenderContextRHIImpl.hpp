@@ -564,7 +564,6 @@ private:
   FBufferRHIRef m_dsMidpointFanFillIndexBuffer;
   FBufferRHIRef m_dsOuterCubicFillIndexBuffer;
   FBufferRHIRef m_dsStrokeIndexBuffer;
-  FBufferRHIRef m_dsAAStrokeIndexBuffer;
   FBufferRHIRef m_imageRectVertexBuffer;
   FBufferRHIRef m_imageRectIndexBuffer;
   FBufferRHIRef m_tessSpanIndexBuffer;

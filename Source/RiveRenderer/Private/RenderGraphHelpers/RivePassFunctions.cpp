@@ -627,8 +627,7 @@ static void DrawDSFillChunks(
     const uint32_t NumPatches = ChunkIndexCount /
                                 CommonPassParameters->DrawBatch
                                     .indexCountPerInstance;
-    const uint32_t NumVertices = (1u
-                                  << rive::gpu::dsPatchStrideLog2(DrawType)) *
+    const uint32_t NumVertices = (1u << rive::gpu::dsPatchIdxShift(DrawType)) *
                                  NumPatches;
     // The index patterns live in their own buffers, so the draw starts
     // from index 0. StartIndex costs 26% of total framerate on Adreno.
@@ -1247,17 +1246,6 @@ void AddDrawMSAAFillsPass(
           FRiveRDGPolarStrokeMSAAPixelShader,
           FRiveRDGPolarStrokeMSAASubpassPixelShader,
           FRiveRDGPolarStrokeMSAAUavPixelShader>(
-          RHICmdList,
-          PassName,
-          CommonPassParameters,
-          PassParameters);
-      break;
-    case DrawType::depthAAOuterHairline:
-      AddDrawMSAAFillsPassVariant<
-          FRiveRDGHairlineStrokeMSAAVertexShader,
-          FRiveRDGHairlineStrokeMSAAPixelShader,
-          FRiveRDGHairlineStrokeMSAASubpassPixelShader,
-          FRiveRDGHairlineStrokeMSAAUavPixelShader>(
           RHICmdList,
           PassName,
           CommonPassParameters,
