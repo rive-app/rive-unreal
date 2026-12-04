@@ -311,3 +311,8 @@ FRDGPassRef AddDrawClearQuadPass(
     FRDGBuilder& GraphBuilder,
     FRDGTextureRef RenderTarget,
     FLinearColor ClearColor);
+
+FRDGPassRef AddAlphaStampPass(
+    FRDGBuilder& GraphBuilder,
+    FRDGTextureRef RenderTarget,
+    const rive::IAABB& Bounds);

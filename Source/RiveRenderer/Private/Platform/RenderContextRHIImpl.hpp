@@ -135,6 +135,12 @@ public:
   }
   bool TargetTextureIsSRGB() const { return m_targetTextureIsSRGB; }
 
+  void SetNeedsAlphaStamp(bool bNeedsAlphaStamp)
+  {
+    m_needsAlphaStamp = bNeedsAlphaStamp;
+  }
+  bool NeedsAlphaStamp() const { return m_needsAlphaStamp; }
+
   FTextureRHIRef texture() const { return m_textureTarget; }
 
 private:
@@ -146,6 +152,7 @@ private:
   bool m_targetTextureSupportsRenderTarget;
   bool m_targetTextureSupportsResolveTarget;
   bool m_targetTextureIsSRGB;
+  bool m_needsAlphaStamp = false;
   // Reference held for convenience. May be better to just DI it everywhere.
   const RHICapabilities& m_capabilities;
 };

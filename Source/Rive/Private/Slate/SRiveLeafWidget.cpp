@@ -26,6 +26,7 @@
 #include "Stats/RiveStats.h"
 
 #include "Rendering/DrawElements.h"
+#include "Widgets/SWindow.h"
 #include "rive/command_server.hpp"
 #include "Rive/RiveArtboard.h"
 #include "Rive/RiveDescriptor.h"
@@ -158,6 +159,10 @@ public:
     }
 
     RenderTarget->UpdateTargetTexture(Inputs.OutputTexture);
+    RenderTarget->SetNeedsAlphaStamp(
+        !bWindowKeepsAlpha && EnumHasAnyFlags(
+                                  Inputs.OutputTexture->Desc.Flags,
+                                  ETextureCreateFlags::Presentable));
 
     if (!ensure(RenderTarget))
     {
@@ -332,6 +337,11 @@ public:
 
   void SetClipRect(const FSlateRect& InClipRect) { ClipRect = InClipRect; }
 
+  void SetWindowKeepsAlpha(bool bInWindowKeepsAlpha)
+  {
+    bWindowKeepsAlpha = bInWindowKeepsAlpha;
+  }
+
 private:
   FRiveRenderer* RiveRenderer = nullptr;
   rive::CommandServer* CommandServer = nullptr;
@@ -345,6 +355,7 @@ private:
   float DPIScale = 1;
   FSlateRect RenderBounds;
   FSlateRect ClipRect;
+  bool bWindowKeepsAlpha = false;
   bool bDirty = true;
 };
 
@@ -403,6 +414,12 @@ int32 SRiveLeafWidget::OnPaint(
   RiveRendererDrawElement->SetRenderingBounds(
       AllottedGeometry.GetRenderBoundingRect());
   RiveRendererDrawElement->SetClipRect(MyCullingRect);
+#if ALPHA_BLENDED_WINDOWS
+  const SWindow* Window = OutDrawElements.GetRenderWindow();
+  RiveRendererDrawElement->SetWindowKeepsAlpha(
+      Window &&
+      Window->GetTransparencySupport() == EWindowTransparency::PerPixel);
+#endif
   FSlateDrawElement::MakeCustom(
       OutDrawElements,
       LayerId,

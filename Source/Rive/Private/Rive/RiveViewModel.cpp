@@ -17,6 +17,7 @@
 #include "Rive/RiveViewModelSchema.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Misc/EngineVersionComparison.h"
+#include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
 
 #if WITH_EDITOR

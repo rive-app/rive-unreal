@@ -3113,3 +3113,35 @@ FRDGPassRef AddDrawClearQuadPass(
         DrawClearQuad(RHICmdList, ClearColor);
       });
 }
+
+FRDGPassRef AddAlphaStampPass(
+    FRDGBuilder& GraphBuilder,
+    FRDGTextureRef RenderTarget,
+    const rive::IAABB& Bounds)
+{
+  FRenderTargetParameters*
+      Parameters = GraphBuilder.AllocParameters<FRenderTargetParameters>();
+  Parameters->RenderTargets[0] = FRenderTargetBinding(
+      RenderTarget,
+      ERenderTargetLoadAction::ELoad);
+
+  const float Width = RenderTarget->Desc.GetSize().X;
+  const float Height = RenderTarget->Desc.GetSize().Y;
+
+  return GraphBuilder.AddPass(
+      RDG_EVENT_NAME("rive.AlphaStamp %s", RenderTarget->Name),
+      Parameters,
+      ERDGPassFlags::Raster,
+      [Bounds, Width, Height](FRDGAsyncTask, FRHICommandList& RHICmdList) {
+        RHI_BREADCRUMB_EVENT(RHICmdList, "rive.AlphaStamp");
+        RHICmdList.SetViewport(0.0f, 0.0f, 0.0f, Width, Height, 1.0f);
+        RHICmdList.SetScissorRect(
+            true,
+            Bounds.left,
+            Bounds.top,
+            Bounds.right,
+            Bounds.bottom);
+        DrawClearQuadAlpha(RHICmdList, 1.0f);
+        RHICmdList.SetScissorRect(false, 0, 0, 0, 0);
+      });
+}

@@ -85,6 +85,8 @@ public:
     bClearRenderTarget = InClearRenderTarget;
   }
 
+  virtual void SetNeedsAlphaStamp(bool bNeedsAlphaStamp) = 0;
+
   virtual rive::rcp<rive::gpu::RenderTarget> GetRenderTarget() const = 0;
 
 protected:

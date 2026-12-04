@@ -42,6 +42,10 @@ public:
   virtual void UpdateTargetTexture(FRenderTarget* InRenderTarget) override;
   virtual void UpdateRHIResorourceDirect(
       FTextureRHIRef InRenderTarget) override;
+  virtual void SetNeedsAlphaStamp(bool bNeedsAlphaStamp) override
+  {
+    CachedRenderTarget->SetNeedsAlphaStamp(bNeedsAlphaStamp);
+  }
   virtual rive::rcp<rive::gpu::RenderTarget> GetRenderTarget() const override
   {
     return CachedRenderTarget;

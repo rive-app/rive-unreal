@@ -2135,6 +2135,23 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
 
     RIVE_ENSURE_LINEAR_TARGET(renderTarget, "flush");
 
+    if (renderTarget->NeedsAlphaStamp() &&
+        desc.colorLoadAction == LoadAction::preserveRenderTarget &&
+        !desc.renderTargetUpdateBounds.empty() &&
+        enums::is_flag_set(
+            desc.combinedShaderFeatures,
+            gpu::ShaderFeatures::ENABLE_ADVANCED_BLEND))
+    {
+      checkf(
+          renderTarget->TargetTextureSupportsRenderTarget(),
+          TEXT("Alpha stamp needs a RenderTargetable target, %s is not"),
+          targetTexture->Name);
+      AddAlphaStampPass(
+          GraphBuilder,
+          targetTexture,
+          desc.renderTargetUpdateBounds);
+    }
+
     FRDGTextureRef backBuffer = nullptr;
 
     const bool

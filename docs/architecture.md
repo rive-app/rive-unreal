@@ -49,6 +49,37 @@ Rules of thumb:
 
 TODO: draw commands, the render target updater, and how `Execute` is driven.
 
+## Destination alpha
+
+Every blend mode other than srcOver reads the destination's alpha as well as
+its color. A destination with alpha 0 counts as empty, so the blend returns
+the source color unchanged.
+
+The desktop tonemapper leaves scene alpha at 0 (`PostProcessTonemap.usf`
+only writes it with alpha-channel post-processing on). In a standalone game
+(packaged, or `-game`) the viewport renders straight into the window's
+backbuffer, so that 0 is what a Rive widget finds under it. In PIE the
+viewport renders offscreen and `SViewport` composites it with
+`IgnoreTextureAlpha`, which writes alpha 1, so the same widget blends
+correctly there. Slate itself never reads destination alpha, and nothing
+presents it.
+
+So a window backbuffer's alpha is treated as opaque. `FRiveRendererDrawElement`
+sets `SetNeedsAlphaStamp` on its render target when Slate's output texture is
+`Presentable`. When a flush preserves the target and uses an advanced blend,
+`RenderContextRHIImpl::flush` writes alpha 1 into the target over
+`renderTargetUpdateBounds` (`AddAlphaStampPass`, the engine's
+`DrawClearQuadAlpha`) before anything reads it. That covers every interlock
+mode, whether it reads the target in place or through a copy.
+
+Two kinds of target are left alone:
+
+- A window with `EWindowTransparency::PerPixel` presents its alpha to the
+  desktop, so stamping it would make the area under the widget opaque.
+- Any target that isn't `Presentable` (a widget component's render target, a
+  retainer box). There, alpha is real coverage that something else will
+  composite.
+
 ## Input
 
 ### Pointer
