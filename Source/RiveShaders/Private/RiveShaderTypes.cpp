@@ -115,7 +115,13 @@ bool RivePlatformWantsBindless(EShaderPlatform Platform)
   return false;
 #else
   if (!FDataDrivenShaderPlatformInfo::GetIsLanguageD3D(Platform) ||
+#if UE_VERSION_OLDER_THAN(5, 7, 0)
+      // GetSupportsBindless arrived in 5.7, which deprecates this call.
+      FDataDrivenShaderPlatformInfo::GetBindlessSupport(Platform) ==
+          ERHIBindlessSupport::Unsupported)
+#else
       !FDataDrivenShaderPlatformInfo::GetSupportsBindless(Platform))
+#endif
   {
     return false;
   }
