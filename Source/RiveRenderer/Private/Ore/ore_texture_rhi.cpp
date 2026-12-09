@@ -18,6 +18,13 @@ void OreTextureRHI::uploadImpl(const TextureDataDesc& data)
     return;
   }
 
+  // A region of a depth target is not something every RHI updates.
+  if (textureFormatIsDepthStencil(m_format))
+  {
+    failUpload("upload: this backend uploads no depth texture");
+    return;
+  }
+
   // Runs during the Ore canvas render (inside the RDG-bracketed pass), so the
   // immediate command list is the one the pass is recording onto.
   FRHICommandList& RHICmdList = GRHICommandList.GetImmediateCommandList();
