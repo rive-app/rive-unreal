@@ -2040,8 +2040,6 @@ constexpr const TCHAR* StrForInterlock(InterlockMode Mode)
       return TEXT("rasterOrdering");
     case InterlockMode::atomics:
       return TEXT("atomics");
-    case InterlockMode::clockwiseAtomic:
-      return TEXT("clockwiseAtomic");
     case InterlockMode::clockwise:
       return TEXT("clockwise");
     case InterlockMode::depthStencil:
