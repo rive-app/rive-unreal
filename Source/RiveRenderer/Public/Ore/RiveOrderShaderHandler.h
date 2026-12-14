@@ -78,7 +78,7 @@ public:
   // SM5 + SM6, or multiple mobile formats), keyed by shader-format name then
   // asset id. At runtime PostLoad selects the format matching the running
   // RHI. Synchronous; safe to call from a cook commandlet (no RHI required).
-  // Editor/cook-only.
+  // Each format compiles in one ShaderCompileWorker run. Editor/cook-only.
   RIVERENDERER_API bool compileFileShadersForCook(
       const uint8* RivData,
       int32 RivSize,
@@ -89,7 +89,8 @@ public:
   // Editor live path: imports the given .riv bytes headlessly, compiles each
   // Ore shader asset for the running RHI's shader platform, and registers the
   // results in ShaderMap (deferred to the render thread, like
-  // registerCookedShaders). Synchronous on the calling game thread.
+  // registerCookedShaders). Synchronous on the calling game thread, which waits
+  // for one ShaderCompileWorker run.
   //
   // Call immediately before the file's native LoadFile so the registration
   // render command is enqueued ahead of the artboard commands that call
@@ -129,6 +130,10 @@ private:
   TMap<uint32_t, FRiveOreShaderModuleData> ShaderMap;
 
 #if WITH_EDITOR
+  // Adds freshly compiled modules to ShaderMap on the render thread, ordered
+  // with makeShaderModule's reads. Returns false if there were none.
+  bool registerEditorModules(TMap<uint32_t, FRiveOreShaderModuleData> Modules);
+
   bool bHasCookedGMForEditor = false;
 #endif
 };

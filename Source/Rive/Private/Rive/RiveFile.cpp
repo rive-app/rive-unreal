@@ -527,7 +527,8 @@ void URiveFile::Initialize(FRiveCommandBuilder& CommandBuilder)
   // GRiveOreShaderHandler's map. compileFileShadersForEditor enqueues that
   // registration as a render command; issuing it first keeps it ahead of
   // LoadFile's commands (FIFO). Cooked packages register precompiled bytecode
-  // above instead, so this is skipped there.
+  // above instead, so this is skipped there. The shaders compile in a
+  // ShaderCompileWorker; this waits for it.
   if (!RiveNativeFileSpan.empty() && GRiveOreShaderHandler &&
       CookedOreShaderBytes.IsEmpty())
   {

@@ -2,7 +2,7 @@
 #include "Ore/RiveOreShader.h"
 
 #if WITH_EDITOR
-// These types exist only to drive the manual CompileOreShaderToBlob path;
+// These types exist only to drive the manual PrepareOreShaderJob path;
 // they are registered in the global shader type list as a side effect of
 // construction. Returning false here keeps them out of FGlobalShaderMapId and
 // CompileGlobalShaderMap, so the cooker neither hashes them into the global

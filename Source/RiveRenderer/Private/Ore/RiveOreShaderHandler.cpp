@@ -43,6 +43,7 @@
 #include "Internationalization/Regex.h"
 #include "Ore/RiveOreShader.h"
 #include "Ore/RiveOreShaderType.h"
+#include "Ore/RiveOreShaderWorker.h"
 #include "rive/file.hpp"
 #include "utils/no_op_factory.hpp"
 
@@ -400,7 +401,7 @@ static bool ParseShaderAsset(
     }
 
     // No FShaderParametersMetadata is attached (nullptr). We compile these
-    // synchronously via the IShaderFormat (see CompileOreShaderToBlob) and
+    // synchronously in a ShaderCompileWorker (see PrepareOreShaderJob) and
     // never insert them into the global shader map, so the DDC freeze that
     // previously required the metadata is gone. A null
     // RootParametersStructure also means the compiler does no
@@ -420,14 +421,6 @@ static bool ParseShaderAsset(
   return true;
 }
 
-// Compiles a single parsed Ore shader to its UE-framed bytecode blob, WITHOUT
-// going through the global shader map. This mirrors the engine's
-// PrepareGlobalShaderCompileJob (SetupCompileEnvironment +
-// GlobalBeginCompileShader) to build a correct FShaderCompilerInput, then runs
-// the exported PreprocessShader + CompileShader free functions synchronously on
-// the calling thread Editor/dev-only (no shader compiler exists in cooked
-// builds). Returns false on any failure (already logged); OutBlob is only valid
-// on success.
 static void BuildReflectionSlotRemap(
     const FString& Hlsl,
     const FShaderParameterMap& ParamMap,
@@ -498,13 +491,18 @@ static void BuildReflectionSlotRemap(
       Out.Sampler);
 }
 
-static bool CompileOreShaderToBlob(
+// Builds and preprocesses one parsed Ore shader's compile job without going
+// through the global shader map. This mirrors the engine's
+// PrepareGlobalShaderCompileJob (SetupCompileEnvironment +
+// GlobalBeginCompileShader) to build a correct FShaderCompilerInput. The
+// compile itself runs in a ShaderCompileWorker (CompileOreJobsInWorker).
+// Returns false on any failure (already logged).
+static bool PrepareOreShaderJob(
     FRiveOreShaderType* ShaderType,
     EShaderPlatform Platform,
     const FString& HlslSource,
-    FRiveOreShaderBlob& OutBlob)
+    FShaderCompileJob& Job)
 {
-  FShaderCompileJob Job;
 #if RIVE_ORE_NEW_SHADER_COMPILE_API
   Job.Key = FShaderCompileJobKey(ShaderType, Platform, nullptr, 0);
 #else
@@ -586,20 +584,19 @@ static bool CompileOreShaderToBlob(
   // path decompresses inside the shader map before RHICreate*Shader; we feed
   // the blob straight to the RHI, so it must stay uncompressed or D3D12's
   // FShaderCodeReader parses the compressed bytes as framing and asserts on a
-  // garbage optional-data size. Force no compression for this in-process
-  // path.
+  // garbage optional-data size. Force no compression for this path.
   Job.Input.CompressionFormat = NAME_None;
 
-  const IShaderFormat* Format = GetTargetPlatformManagerRef().FindShaderFormat(
-      Job.Input.ShaderFormat);
   if (!ensureMsgf(
-          Format != nullptr,
+          GetTargetPlatformManagerRef().FindShaderFormat(
+              Job.Input.ShaderFormat) != nullptr,
           TEXT("No IShaderFormat for %s"),
           *Job.Input.ShaderFormat.ToString()))
   {
     return false;
   }
 
+  // The worker compiles from this output, so it never reads the .usf.
   if (!PreprocessShader(&Job))
   {
     UE_LOG(
@@ -609,25 +606,23 @@ static bool CompileOreShaderToBlob(
         ShaderType->GetName());
     return false;
   }
+  return true;
+}
 
-  TArray<const IShaderFormat*> Formats;
-  Formats.Add(Format);
-#if RIVE_ORE_NEW_SHADER_COMPILE_API
-  CompileShader(Formats, Job);
-#else
-  // 5.7 and earlier take an explicit working directory; mirror the engine's
-  // own direct-compile path
-  // (FShaderCompileUtilities::ExecuteShaderCompileJob).
-  CompileShader(Formats, Job, FString(FPlatformProcess::ShaderDir()));
-#endif
-
+// Reads a compiled job's output into the blob the RHI is given. Returns false
+// on a failed compile (already logged); OutBlob is only valid on success.
+static bool HarvestOreShaderBlob(
+    const FParsedOreShader& Parsed,
+    const FShaderCompileJob& Job,
+    FRiveOreShaderBlob& OutBlob)
+{
   if (!Job.Output.bSucceeded)
   {
     UE_LOG(
         LogRiveRenderer,
         Error,
         TEXT("Rive Ore shader '%s' failed to compile:"),
-        ShaderType->GetName());
+        Parsed.Type->GetName());
     for (const FShaderCompilerError& Error : Job.Output.Errors)
     {
       UE_LOG(
@@ -652,11 +647,68 @@ static bool CompileOreShaderToBlob(
   // than gating on the target platform, keeps the cook free of any
   // platform-specific knowledge.
   BuildReflectionSlotRemap(
-      HlslSource,
+      Parsed.HlslSource,
       Job.Output.ParameterMap,
       OutBlob.SlotRemap);
 
   return true;
+}
+
+// The parsed shaders of one Ore shader asset.
+struct FParsedOreAsset
+{
+  uint32_t AssetId;
+  TArray<FParsedOreShader> Shaders;
+};
+
+// Compiles every stage of these assets for one platform in a single
+// ShaderCompileWorker run, returning a module per asset with at least one
+// stage that compiled. Each stage's .usf is rewritten during preparation, so a
+// second platform must not start until this returns.
+static TMap<uint32_t, FRiveOreShaderModuleData> CompileOreModules(
+    TConstArrayView<FParsedOreAsset> Assets,
+    EShaderPlatform Platform)
+{
+  struct FPendingStage
+  {
+    uint32_t AssetId;
+    const FParsedOreShader* Parsed;
+    TRefCountPtr<FShaderCompileJob> Job;
+  };
+
+  TArray<FPendingStage> Pending;
+  TArray<FShaderCompileJob*> Jobs;
+  for (const FParsedOreAsset& Asset : Assets)
+  {
+    for (const FParsedOreShader& Parsed : Asset.Shaders)
+    {
+      TRefCountPtr<FShaderCompileJob> Job = new FShaderCompileJob();
+      if (PrepareOreShaderJob(Parsed.Type, Platform, Parsed.HlslSource, *Job))
+      {
+        Jobs.Add(Job.GetReference());
+        Pending.Add({Asset.AssetId, &Parsed, MoveTemp(Job)});
+      }
+    }
+  }
+
+  TMap<uint32_t, FRiveOreShaderModuleData> Modules;
+  if (!CompileOreJobsInWorker(Jobs))
+  {
+    return Modules;
+  }
+
+  for (const FPendingStage& Stage : Pending)
+  {
+    FRiveOreShaderBlob Blob;
+    if (HarvestOreShaderBlob(*Stage.Parsed, *Stage.Job, Blob))
+    {
+      Modules.FindOrAdd(Stage.AssetId)
+          .Shaders.Add(
+              {Stage.Parsed->Entry, Stage.Parsed->Frequency},
+              MoveTemp(Blob));
+    }
+  }
+  return Modules;
 }
 
 namespace
@@ -802,12 +854,7 @@ bool FRiveOreShaderHandler::compileGMShadersForCook(
         {ore_gm::kOreGMShaderAssetIdBase + i, rive::ref_rcp(&shader)});
   }
 
-  struct FParsedAsset
-  {
-    uint32_t AssetId;
-    TArray<FParsedOreShader> Shaders;
-  };
-  TArray<FParsedAsset> ParsedAssets;
+  TArray<FParsedOreAsset> ParsedAssets;
   for (const FOreCookShaderCapture::Captured& Captured : Capture->Shaders)
   {
     auto NameConverter = StringCast<TCHAR>(
@@ -825,30 +872,9 @@ bool FRiveOreShaderHandler::compileGMShadersForCook(
 
   for (const FName Format : Formats)
   {
-    const EShaderPlatform Platform = ShaderFormatToLegacyShaderPlatform(Format);
-
-    TMap<uint32_t, FRiveOreShaderModuleData> Modules;
-    for (const FParsedAsset& Asset : ParsedAssets)
-    {
-      FRiveOreShaderModuleData Data;
-      for (const FParsedOreShader& Parsed : Asset.Shaders)
-      {
-        FRiveOreShaderBlob Blob;
-        if (CompileOreShaderToBlob(
-                Parsed.Type,
-                Platform,
-                Parsed.HlslSource,
-                Blob))
-        {
-          Data.Shaders.Add({Parsed.Entry, Parsed.Frequency}, MoveTemp(Blob));
-        }
-      }
-      if (Data.Shaders.Num() > 0)
-      {
-        Modules.Add(Asset.AssetId, MoveTemp(Data));
-      }
-    }
-
+    TMap<uint32_t, FRiveOreShaderModuleData> Modules = CompileOreModules(
+        ParsedAssets,
+        ShaderFormatToLegacyShaderPlatform(Format));
     if (Modules.Num() > 0)
     {
       OutModulesByFormat.Add(Format, MoveTemp(Modules));
@@ -876,10 +902,7 @@ bool FRiveOreShaderHandler::compileGMShadersForEditor()
         {ore_gm::kOreGMShaderAssetIdBase + i, rive::ref_rcp(&shader)});
   }
 
-  const EShaderPlatform
-      Platform = GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel];
-
-  bool bAny = false;
+  TArray<FParsedOreAsset> ParsedAssets;
   for (const FOreCookShaderCapture::Captured& Captured : Capture->Shaders)
   {
     auto NameConverter = StringCast<TCHAR>(
@@ -892,36 +915,12 @@ bool FRiveOreShaderHandler::compileGMShadersForEditor()
     {
       continue;
     }
-
-    FRiveOreShaderModuleData Data;
-    for (const FParsedOreShader& Parsed : ShaderTypes)
-    {
-      FRiveOreShaderBlob Blob;
-      if (CompileOreShaderToBlob(
-              Parsed.Type,
-              Platform,
-              Parsed.HlslSource,
-              Blob))
-      {
-        Data.Shaders.Add({Parsed.Entry, Parsed.Frequency}, MoveTemp(Blob));
-      }
-    }
-
-    if (Data.Shaders.Num() > 0)
-    {
-      // Defer the ShaderMap write to the render thread so it is ordered
-      // with makeShaderModule's reads (matches registerCookedShaders).
-      // The caller enqueues this before LoadFile, so it lands first.
-      const uint32_t Id = Captured.AssetId;
-      ENQUEUE_RENDER_COMMAND(FRiveRegisterEditorOreShaders)
-      ([this, Id, Data = MoveTemp(Data)](FRHICommandList&) {
-        ShaderMap.Add(Id, Data);
-      });
-      bAny = true;
-    }
+    ParsedAssets.Add({Captured.AssetId, MoveTemp(ShaderTypes)});
   }
 
-  return bAny;
+  return registerEditorModules(CompileOreModules(
+      ParsedAssets,
+      GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel]));
 }
 #endif
 
@@ -970,12 +969,7 @@ bool FRiveOreShaderHandler::compileFileShadersForCook(
 
   // Parse each asset once (format-independent). Recompile its shaders for
   // every targeted format.
-  struct FParsedAsset
-  {
-    uint32_t AssetId;
-    TArray<FParsedOreShader> Shaders;
-  };
-  TArray<FParsedAsset> ParsedAssets;
+  TArray<FParsedOreAsset> ParsedAssets;
   for (const FOreCookShaderCapture::Captured& Captured : Capture->Shaders)
   {
     auto NameConverter = StringCast<TCHAR>(Captured.Asset->name().c_str());
@@ -991,30 +985,9 @@ bool FRiveOreShaderHandler::compileFileShadersForCook(
 
   for (const FName Format : Formats)
   {
-    const EShaderPlatform Platform = ShaderFormatToLegacyShaderPlatform(Format);
-
-    TMap<uint32_t, FRiveOreShaderModuleData> Modules;
-    for (const FParsedAsset& Asset : ParsedAssets)
-    {
-      FRiveOreShaderModuleData Data;
-      for (const FParsedOreShader& Parsed : Asset.Shaders)
-      {
-        FRiveOreShaderBlob Blob;
-        if (CompileOreShaderToBlob(
-                Parsed.Type,
-                Platform,
-                Parsed.HlslSource,
-                Blob))
-        {
-          Data.Shaders.Add({Parsed.Entry, Parsed.Frequency}, MoveTemp(Blob));
-        }
-      }
-      if (Data.Shaders.Num() > 0)
-      {
-        Modules.Add(Asset.AssetId, MoveTemp(Data));
-      }
-    }
-
+    TMap<uint32_t, FRiveOreShaderModuleData> Modules = CompileOreModules(
+        ParsedAssets,
+        ShaderFormatToLegacyShaderPlatform(Format));
     if (Modules.Num() > 0)
     {
       OutModulesByFormat.Add(Format, MoveTemp(Modules));
@@ -1060,10 +1033,7 @@ bool FRiveOreShaderHandler::compileFileShadersForEditor(
     return false;
   }
 
-  const EShaderPlatform
-      Platform = GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel];
-
-  bool bAny = false;
+  TArray<FParsedOreAsset> ParsedAssets;
   for (const FOreCookShaderCapture::Captured& Captured : Capture->Shaders)
   {
     auto NameConverter = StringCast<TCHAR>(Captured.Asset->name().c_str());
@@ -1074,36 +1044,28 @@ bool FRiveOreShaderHandler::compileFileShadersForEditor(
     {
       continue;
     }
-
-    FRiveOreShaderModuleData Data;
-    for (const FParsedOreShader& Parsed : ShaderTypes)
-    {
-      FRiveOreShaderBlob Blob;
-      if (CompileOreShaderToBlob(
-              Parsed.Type,
-              Platform,
-              Parsed.HlslSource,
-              Blob))
-      {
-        Data.Shaders.Add({Parsed.Entry, Parsed.Frequency}, MoveTemp(Blob));
-      }
-    }
-
-    if (Data.Shaders.Num() > 0)
-    {
-      // Defer the ShaderMap write to the render thread so it is ordered
-      // with makeShaderModule's reads (matches registerCookedShaders).
-      // The caller enqueues this before LoadFile, so it lands first.
-      const uint32_t Id = Captured.AssetId;
-      ENQUEUE_RENDER_COMMAND(FRiveRegisterEditorOreShaders)
-      ([this, Id, Data = MoveTemp(Data)](FRHICommandList&) {
-        ShaderMap.Add(Id, Data);
-      });
-      bAny = true;
-    }
+    ParsedAssets.Add({Captured.AssetId, MoveTemp(ShaderTypes)});
   }
 
-  return bAny;
+  return registerEditorModules(CompileOreModules(
+      ParsedAssets,
+      GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel]));
+}
+
+bool FRiveOreShaderHandler::registerEditorModules(
+    TMap<uint32_t, FRiveOreShaderModuleData> Modules)
+{
+  for (TPair<uint32_t, FRiveOreShaderModuleData>& Module : Modules)
+  {
+    // Defer the ShaderMap write to the render thread so it is ordered
+    // with makeShaderModule's reads (matches registerCookedShaders).
+    // The caller enqueues this before LoadFile, so it lands first.
+    ENQUEUE_RENDER_COMMAND(FRiveRegisterEditorOreShaders)
+    ([this, Id = Module.Key, Data = MoveTemp(Module.Value)](FRHICommandList&) {
+      ShaderMap.Add(Id, Data);
+    });
+  }
+  return Modules.Num() > 0;
 }
 #endif // WITH_EDITOR
 
@@ -1147,34 +1109,22 @@ bool FRiveOreShaderHandler::loadContents(
 
     AsyncTask(
         ENamedThreads::GameThread,
-        [Name,
-         ShaderTypes,
-         AssetId = asset.assetId(),
+        [Asset = FParsedOreAsset{asset.assetId(), MoveTemp(ShaderTypes)},
          LocalMap = &ShaderMap]() {
-          const EShaderPlatform
-              Platform = GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel];
-
-          // Compile each shader straight to bytecode via the
-          // IShaderFormat, bypassing the global shader map (see
-          // CompileOreShaderToBlob).
-          TMap<TPair<FString, EShaderFrequency>, FRiveOreShaderBlob> Shaders;
-          for (const FParsedOreShader& Parsed : ShaderTypes)
-          {
-            FRiveOreShaderBlob Blob;
-            if (!CompileOreShaderToBlob(
-                    Parsed.Type,
-                    Platform,
-                    Parsed.HlslSource,
-                    Blob))
-            {
-              continue;
-            }
-            Shaders.Add({Parsed.Entry, Parsed.Frequency}, MoveTemp(Blob));
-          }
+          // Compiled straight to bytecode, bypassing the global shader map
+          // (see PrepareOreShaderJob).
+          FRiveOreShaderModuleData
+              Data = CompileOreModules(
+                         MakeArrayView(&Asset, 1),
+                         GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel])
+                         .FindRef(Asset.AssetId);
 
           ENQUEUE_RENDER_COMMAND(FShaderMapUpdateCommand)(
-              [AssetId, Shaders = MoveTemp(Shaders), LocalMap = LocalMap](
-                  FRHICommandList&) { LocalMap->Add(AssetId, {Shaders}); });
+              [AssetId = Asset.AssetId,
+               Data = MoveTemp(Data),
+               LocalMap = LocalMap](FRHICommandList&) {
+                LocalMap->Add(AssetId, Data);
+              });
         });
 #endif // WITH_EDITOR
   }

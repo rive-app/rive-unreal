@@ -39,6 +39,7 @@ void URiveViewModelClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 {
   Super::Link(Ar, bRelinkExistingProperties);
   RegisterNativeFunctions();
+  AssembleReferenceTokenStream(true);
 }
 
 FProperty* URiveViewModelClass::FindSetterProperty(

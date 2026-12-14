@@ -60,6 +60,13 @@ public class RiveRenderer : ModuleRules
 		if (Target.bBuildEditor)
 		{
 			PrivateDependencyModuleNames.Add("TargetPlatform");
+
+#if UE_5_7_OR_LATER
+			// Deliberately uses RenderCore/Internal, which Epic may change between
+			// versions (WriteTasks gained a parameter in 5.8): FShaderCompileWorkerUtil
+			// reads and writes the ShaderCompileWorker job files for Ore shaders.
+			PrivateIncludePaths.Add(Path.Combine(EngineDirectory, "Source", "Runtime", "RenderCore", "Internal"));
+#endif
 		}
 
 #if UE_5_0_OR_LATER

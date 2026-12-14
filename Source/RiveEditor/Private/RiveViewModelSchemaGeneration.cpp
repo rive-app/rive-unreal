@@ -276,7 +276,6 @@ static void ConstructClass(URiveViewModelClass* Class)
 {
   Class->Bind();
   Class->StaticLink(true);
-  Class->AssembleReferenceTokenStream(true);
   Class->GetDefaultObject<URiveViewModel>()->bIsGenerated = true;
 }
 
