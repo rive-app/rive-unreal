@@ -3,3 +3,4 @@
 #include "RiveEditorLog.h"
 
 DEFINE_LOG_CATEGORY(LogRiveEditor);
+DEFINE_LOG_CATEGORY(LogRiveDataBinding);

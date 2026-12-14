@@ -6,3 +6,5 @@
 #include "Logging/LogMacros.h"
 
 DECLARE_LOG_CATEGORY_EXTERN(LogRiveEditor, Display, All);
+
+DECLARE_LOG_CATEGORY_EXTERN(LogRiveDataBinding, Log, All);

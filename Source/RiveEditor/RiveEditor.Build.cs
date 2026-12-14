@@ -18,6 +18,7 @@ public class RiveEditor : ModuleRules
         PrivateDependencyModuleNames.AddRange(
             new string[]
             {
+                "AppFramework",
                 "AssetTools",
 #if UE_5_0_OR_LATER
                 "AssetDefinition",
@@ -25,6 +26,8 @@ public class RiveEditor : ModuleRules
                 "CoreUObject",
                 "ContentBrowser",
                 "Engine",
+                "InputCore",
+                "Projects",
                 "PropertyEditor",
                 "Rive",
                 "RiveLibrary",

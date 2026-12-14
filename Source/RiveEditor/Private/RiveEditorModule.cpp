@@ -13,6 +13,7 @@
 #include "ISettingsModule.h"
 #include "PropertyEditorModule.h"
 #include "RiveDescriptorCustomization.h"
+#include "RiveEditorStyle.h"
 #include "RiveFileDetailCustomization.h"
 #include "RiveFileAssetTypeActions.h"
 #include "RiveFileThumbnailRenderer.h"
@@ -102,6 +103,7 @@ void FRiveEditorModule::StartupModule()
     }
   }
 
+  FRiveEditorStyle::Initialize();
   UThumbnailManager::Get().RegisterCustomRenderer(
       URiveFile::StaticClass(),
       URiveFileThumbnailRenderer::StaticClass());
@@ -143,6 +145,7 @@ void FRiveEditorModule::ShutdownModule()
     Registry->OnAssetAdded().Remove(OnAssetAddedHandle);
   }
 
+  FRiveEditorStyle::Shutdown();
   if (RHINotification)
   {
     RHINotification->SetExpireDuration(0.0f);

@@ -25,6 +25,12 @@ public:
 
   void SetArtboard(TWeakObjectPtr<URiveArtboard> InArtboard);
 
+  /** Draws as if the widget were 1 / ViewScale its size, then scales the
+   * result up by ViewScale, so every fit, None, Scale Down and Layout
+   * included, scales with it. 1 by default. For previews that show a widget
+   * larger or smaller than it is; pointer input doesn't account for it. */
+  void SetViewScale(float InViewScale);
+
   void Construct(const FArguments& InArgs);
   virtual int32 OnPaint(
       const FPaintArgs& Args,

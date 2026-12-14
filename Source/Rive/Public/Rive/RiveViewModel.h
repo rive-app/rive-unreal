@@ -70,14 +70,16 @@ public:
   // Initialize this view model as a reference to a nested view model instance
   // already bound to a property on the root view model, rather than creating
   // a new instance. The referenced instance's data is owned and driven by the
-  // root view model.
+  // root view model. With a ListIndex, Path is a list on the root view model
+  // and this references the item at that index.
   void InitializeReferenced(
       FRiveCommandBuilder& Builder,
       URiveFile* OwningFile,
       const FViewModelDefinition& InViewModelDefinition,
       rive::ViewModelInstanceHandle RootViewModel,
       const FString& Path,
-      const FString& InstanceName);
+      const FString& InstanceName,
+      int32 ListIndex = INDEX_NONE);
 
   UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RiveFileData")
   bool bIsGenerated = false;
@@ -349,6 +351,16 @@ public:
   // Null for view models whose class is a legacy generated Blueprint.
   const URiveViewModelSchema* GetSchema() const;
 
+  // The Unreal property for a Rive property name. A schema can give it a
+  // different name (a case collision or a reserved name gets a suffix), so
+  // look properties up by Rive name here, never with FindFProperty.
+  FProperty* FindPropertyForRiveName(const FString& RiveName) const;
+
+  template <typename T> T* FindRiveProperty(const FString& RiveName) const
+  {
+    return CastField<T>(FindPropertyForRiveName(RiveName));
+  }
+
   static UFunction* GetTriggerSignature();
 
   void SetGeneratedPropertyValue(const UFunction* Setter, const void* Value);
@@ -396,13 +408,6 @@ private:
   bool RemoveFieldValueChangedDelegate(
       FFieldNotificationId FieldId,
       const FFieldValueChangedDynamicDelegate& Delegate);
-
-  FProperty* FindPropertyForRiveName(const FString& RiveName) const;
-
-  template <typename T> T* FindRiveProperty(const FString& RiveName) const
-  {
-    return CastField<T>(FindPropertyForRiveName(RiveName));
-  }
 
   bool CommitPropertyValue(
       FProperty* Property,

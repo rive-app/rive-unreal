@@ -328,7 +328,8 @@ void URiveViewModel::InitializeReferenced(
     const FViewModelDefinition& InViewModelDefinition,
     rive::ViewModelInstanceHandle RootViewModel,
     const FString& Path,
-    const FString& InstanceName)
+    const FString& InstanceName,
+    int32 ListIndex)
 {
   RIVE_SCOPE_COUNTER(
       "URiveViewModel::InitializeReferenced",
@@ -366,10 +367,17 @@ void URiveViewModel::InitializeReferenced(
   bIsReferenced = true;
   Listener.Reset(new FRiveViewModelListener(this));
 
-  NativeViewModelInstance = Builder.RefViewModel(
-      RootViewModel,
-      Path,
-      Listener.Get());
+  // The runtime reaches a list item through its list and index; a path
+  // can't index into a list.
+  NativeViewModelInstance = ListIndex == INDEX_NONE ? Builder.RefViewModel(
+                                                          RootViewModel,
+                                                          Path,
+                                                          Listener.Get())
+                                                    : Builder.RefListViewModel(
+                                                          RootViewModel,
+                                                          Path,
+                                                          ListIndex,
+                                                          Listener.Get());
 
   SetupGeneratedProperties(Builder, OwningFile, InstanceName);
 }

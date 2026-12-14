@@ -2,6 +2,7 @@
 
 #include "RiveFileAssetTypeActions.h"
 
+#include "Containers/Ticker.h"
 #include "RiveFileEditor.h"
 #include "Rive/RiveFile.h"
 
@@ -55,7 +56,20 @@ void FRiveFileAssetTypeActions::OpenAssetEditor(
       }
       else
       {
-        RiveFile->OnDataReady.AddLambda(Lamda);
+        // TODO: Rework with the binding refactor. Waits a tick for the view
+        // model classes, as FRiveFileEditor::OnRiveFileDataReady does.
+        RiveFile->OnDataReady.AddLambda(
+            [Lamda](TObjectPtr<URiveFile> ReadyFile) {
+              TWeakObjectPtr<URiveFile> WeakFile(ReadyFile);
+              FTSTicker::GetCoreTicker().AddTicker(
+                  FTickerDelegate::CreateLambda([Lamda, WeakFile](float) {
+                    if (URiveFile* File = WeakFile.Get())
+                    {
+                      Lamda(File);
+                    }
+                    return false;
+                  }));
+            });
       }
     }
   }

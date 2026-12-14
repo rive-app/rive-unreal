@@ -283,6 +283,36 @@ struct RIVERENDERER_API FRiveCommandBuilder
         Listener);
   }
 
+  rive::ViewModelInstanceHandle RefListViewModel(
+      rive::ViewModelInstanceHandle RootViewModel,
+      const FString& ListPath,
+      int32 Index,
+      rive::CommandQueue::ViewModelInstanceListener* Listener = nullptr)
+  {
+    FTCHARToUTF8 ConvertPath(*ListPath);
+    return CommandQueue->referenceListViewModelInstance(
+        RootViewModel,
+        ConvertPath.Get(),
+        Index,
+        Listener);
+  }
+
+  // Ask which view model, and which named instance, a view model instance
+  // is. The answers go to the listener registered for ViewModel.
+  uint64_t RequestViewModelName(rive::ViewModelInstanceHandle ViewModel)
+  {
+    CommandQueue->requestViewModelInstanceViewModelName(
+        ViewModel,
+        ++CurrentRequestId);
+    return CurrentRequestId;
+  }
+
+  uint64_t RequestViewModelInstanceName(rive::ViewModelInstanceHandle ViewModel)
+  {
+    CommandQueue->requestViewModelInstanceName(ViewModel, ++CurrentRequestId);
+    return CurrentRequestId;
+  }
+
   // Create a render image from a given UTexture. If the image already exists,
   // the callback is called instantly and -1 is passed as the request id.
   // Otherwise a value > 0 is returned and the callback happens later on the

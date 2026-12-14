@@ -126,6 +126,7 @@ public:
     auto RenderBoundsLocal = RenderBounds;
 
     const float TotalScale = Scale * DPIScale;
+    const float ViewScaleLocal = ViewScale;
 
     if (!RiveArtboardLocal.IsValid())
     {
@@ -224,8 +225,10 @@ public:
       bDirty = false;
       if (Fit == rive::Fit::layout)
       {
-        ArtboardInstance->width(RenderBoundsLocal.GetSize().X / TotalScale);
-        ArtboardInstance->height(RenderBoundsLocal.GetSize().Y / TotalScale);
+        ArtboardInstance->width(
+            RenderBoundsLocal.GetSize().X / (TotalScale * ViewScaleLocal));
+        ArtboardInstance->height(
+            RenderBoundsLocal.GetSize().Y / (TotalScale * ViewScaleLocal));
       }
       else if (PreviousFit == rive::Fit::layout)
       {
@@ -248,12 +251,28 @@ public:
     auto* Renderer = RiveRenderer->BeginDeferredFrame();
     Renderer->save();
     Renderer->clipPath(ClipRenderPath.get());
-    Renderer->align(
-        Fit,
-        Alignment,
-        AABBForSlateRect(RenderBoundsLocal),
-        ArtboardInstance->bounds(),
-        TotalScale);
+    // Fit into bounds 1 / ViewScale the size, then scale about the top left
+    // corner, so the view scale applies to every fit.
+    rive::AABB Frame = AABBForSlateRect(RenderBoundsLocal);
+    if (ViewScaleLocal != 1.0f)
+    {
+      const float Left = RenderBoundsLocal.Left;
+      const float Top = RenderBoundsLocal.Top;
+      Renderer->transform(rive::Mat2D(
+          ViewScaleLocal,
+          0.0f,
+          0.0f,
+          ViewScaleLocal,
+          Left * (1.0f - ViewScaleLocal),
+          Top * (1.0f - ViewScaleLocal)));
+      Frame = rive::AABB(
+          Left,
+          Top,
+          Left + RenderBoundsLocal.GetSize().X / ViewScaleLocal,
+          Top + RenderBoundsLocal.GetSize().Y / ViewScaleLocal);
+    }
+    Renderer
+        ->align(Fit, Alignment, Frame, ArtboardInstance->bounds(), TotalScale);
 
     // Normal drawing. Must be done in this order !
     ArtboardInstance->draw(Renderer);
@@ -329,6 +348,13 @@ public:
 
   void SetDPIScale(float InDPIScale) { DPIScale = InDPIScale; }
 
+  void SetViewScale(float InViewScale)
+  {
+    // Layout sizes the artboard from it, so a change needs a resize.
+    bDirty |= ViewScale != InViewScale;
+    ViewScale = InViewScale;
+  }
+
   void SetRenderingBounds(const FSlateRect& InRenderBounds)
   {
     bDirty |= RenderBounds != InRenderBounds;
@@ -353,6 +379,7 @@ private:
   rive::Fit Fit = rive::Fit::none;
   float Scale = 1;
   float DPIScale = 1;
+  float ViewScale = 1;
   FSlateRect RenderBounds;
   FSlateRect ClipRect;
   bool bWindowKeepsAlpha = false;
@@ -363,6 +390,11 @@ void SRiveLeafWidget::SetRiveDescriptor(const FRiveDescriptor& InDescriptor)
 {
   RiveRendererDrawElement->SetFromDescriptor(InDescriptor);
   bScaleByDPI = InDescriptor.bScaleLayoutByDPI;
+}
+
+void SRiveLeafWidget::SetViewScale(float InViewScale)
+{
+  RiveRendererDrawElement->SetViewScale(FMath::Max(InViewScale, 0.001f));
 }
 
 void SRiveLeafWidget::SetArtboard(TWeakObjectPtr<URiveArtboard> InArtboard)

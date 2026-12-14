@@ -460,6 +460,98 @@ Tests: `RiveMove.*` in `RiveAssetMoveTests.cpp` runs as two editor
 processes. Save moves a file and renames a schema without resaving the
 Blueprint that uses them; Load finds both through the redirectors.
 
+## Asset editor
+
+### Preview view model
+
+The preview binds the artboard's default view model unless the View Model
+tab picked another for that artboard: any of the file's view models, or none
+(`FRiveFileEditor::PreviewViewModelByArtboard`, for the editor session
+only). Game code can bind any view model to any artboard, and this lets the
+preview test that. An absolute data bind's path starts with its view model's
+ID (`DataContext::tryGetViewModelProperty`), so an instance of another view
+model resolves none of them, even with matching property names. A relative
+(name-based) bind, which the Rive editor writes when a file is set to create
+them, looks each step up by name through the file's manifest
+(`DataContext::tryGetRelativeViewModelProperty`), so it resolves against any
+view model with matching names; the runtime's `relative_data_bind_path.riv`
+shows both. The tab says binds may not resolve under a pick that isn't the
+default. Only the default auto-binds; another view model is bound with
+`SetViewModel` once the artboard exists. A view model binds to the state
+machine, so an artboard without one of its own can't pick. The runtime gives
+such an artboard an "Auto Generated State Machine", but the preview asks for
+the default state machine, which it isn't, so nothing binds. A pick whose
+view model a reimport removed falls back to the default.
+
+### List rows
+
+The View Model tab shows a list's items, from the file or added since. A
+list property doesn't say what it holds (Rive lists can mix view models),
+so the definitions can't, and the editor asks the command queue. For each
+index up to the owner's list size it references the item
+(`FRiveCommandBuilder::RefListViewModel`, the list form of a nested
+reference) with a listener of its own, then asks for the item's view model
+and instance names (`RequestViewModelName`, `RequestViewModelInstanceName`).
+The queue answers in order, so the instance's name ends an item. Once every
+item has answered, the probe references are released on the next game
+thread task, since their listeners may be the ones answering.
+`FRiveFileEditor::FListRead` holds a read's references and listeners.
+
+Only items added in the editor can be edited. An added item is the view
+model the editor made (`CreateViewModelByName`) and appended with
+`AppendToList`, which binds it to its owner, so its edits wake the preview.
+A file's item is shown through a view-only view model that references it
+(`InitializeReferenced` with a list index); it isn't bound to the owner,
+since nothing edits it, and still hears Rive's changes. Everything inside a
+view-only item is view-only too, nested lists included.
+
+Item names don't say which items the editor added, so it keeps their
+positions (`FPreviewList::Added`): an append goes at the end, a removal
+shifts later items down, a clear forgets them. Each of its edits records
+the size Rive will report. Rive reports a list's new size after any change,
+and the owner broadcasts `OnViewModelChanged` once it has it; the editor
+re-reads a list when that size differs from its last read's. A reported
+size the editor's edits didn't predict means Rive changed the list itself,
+so the editor forgets which items it added and shows them view-only. A
+change that keeps the size, such as a swap made by Rive, isn't picked up
+until the next read.
+
+### Binding Log
+
+The Binding Log tab (`FRiveBindingLog`, in `RiveEditor`) lists what the
+preview's data binding did. Each line also goes to `LogRiveDataBinding`,
+prefixed with the asset's name, since the Output Log is shared by every
+editor. There are three kinds of line:
+
+- **Bindings**, logged by `FRiveFileEditor`: an instance bound, an artboard
+  or state machine picked, the preview restarted.
+- **Preview edits**, made in the View Model tab and marked "(preview)".
+- **Changes from Rive**: values Rive changed itself, such as an animated
+  property bound target-to-source.
+
+The tab keeps the latest 5,000 lines and rebuilds its list at most once per
+frame, so a value animating every frame stays cheap. The Output Log keeps
+every line.
+
+The log watches every view model the View Model tab shows, through the field
+change delegates (`AddFieldValueChangedDelegate`). Triggers aren't field
+notifies, so each trigger gets a `URiveBindingLogTriggerListener` bound to
+its delegate. A field change can't tell who made it, so the View Model tab
+wraps its own edits in `FRiveBindingLog::FScopedEdit`:
+
+- Changes inside a scope are the tab's edits. They make one line when the
+  scope ends: reset all is one scope, so it logs one line.
+- Rive echoes each set back a frame or more later, out of step with a drag.
+  Each edited value is kept as a pending echo for a few seconds. A change
+  that matches one is dropped, along with any older pending echoes.
+- Anything else that changes a value is Rive's own change.
+- Repeated edits of one value within a second, a drag for example, update
+  one line, which goes to the output log once it settles.
+
+Values are tracked per instance, not per object, since several
+`URiveViewModel` objects can view one instance. A change only one of them
+has heard is logged once.
+
 ## Future work
 
 ### Directional focus entry, exit and restore
