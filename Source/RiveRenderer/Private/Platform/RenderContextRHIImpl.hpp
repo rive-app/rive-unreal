@@ -514,8 +514,7 @@ public:
       rive::RenderBufferFlags,
       size_t) override;
   virtual void resizeGradientTexture(uint32_t width, uint32_t height) override;
-  virtual void resizeTessellationTexture(uint32_t width, uint32_t height)
-      override;
+  virtual void resizeTessellationStorage(uint32_t vertexCount) override;
   virtual void resizeFeatherAtlasTexture(uint32_t width, uint32_t height)
       override;
 

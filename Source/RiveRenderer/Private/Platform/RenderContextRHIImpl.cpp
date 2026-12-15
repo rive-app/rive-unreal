@@ -1964,10 +1964,11 @@ void RenderContextRHIImpl::resizeGradientTexture(
   m_gradientTexture.UpdateTexture(RDGDesc, TEXT("rive.GradientTexture"));
 }
 
-void RenderContextRHIImpl::resizeTessellationTexture(
-    uint32_t width,
-    uint32_t height)
+void RenderContextRHIImpl::resizeTessellationStorage(uint32_t vertexCount)
 {
+  check(vertexCount % rive::gpu::kTessTextureWidth == 0);
+  uint32_t width = rive::gpu::kTessTextureWidth;
+  uint32_t height = vertexCount / rive::gpu::kTessTextureWidth;
   check(IsInRenderingThread());
 
   height = std::max(1u, height);
