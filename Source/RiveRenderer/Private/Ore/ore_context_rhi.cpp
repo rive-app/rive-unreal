@@ -470,7 +470,13 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
     setLastError("makeBindGroup: BindGroupDesc::layout is null");
     return nullptr;
   }
-  if (std::string err; !rive::ore::validateBindGroupDesc(desc, &err))
+  if (std::string err; !rive::ore::validateBindGroupDesc(
+          desc,
+          &err,
+          rive::ore::StorageBinding::refused,
+          rive::ore::StorageBinding::refused,
+          false,
+          m_features.maxUniformBufferSize))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;
