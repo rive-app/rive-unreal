@@ -200,7 +200,7 @@ class CompilePass(object):
             command_args.append("\"--with_rive_scripting\"")
         if args.with_rive_test_signature:
             # Testing only: accept .riv files signed with the sample keypair
-            # (editor exports with RIVE_LOCAL_SIGNING=1). See premake5_v2.lua.
+            # (editor exports with RIVE_LOCAL_SIGNING=1). See the runtime's premake5.lua.
             command_args.append("\"--with_rive_test_signature\"")
 
         # Anything not in PlatformBuildTypes pins its own toolset.
