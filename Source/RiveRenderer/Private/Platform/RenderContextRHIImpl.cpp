@@ -1354,7 +1354,7 @@ RenderContextRHIImpl::RenderContextRHIImpl(
 
   FVertexDeclarationElementList TessElementList;
   size_t tessOffset = 0;
-  size_t tessStride = sizeof(TessVertexSpan);
+  size_t tessStride = sizeof(TessSpokeSpan);
   TessElementList.Add(
       FVertexElement(0, tessOffset, VET_Float4, 0, tessStride, true));
   tessOffset += 4 * sizeof(float);
@@ -1375,7 +1375,7 @@ RenderContextRHIImpl::RenderContextRHIImpl(
   tessOffset += 4;
   TessElementList.Add(
       FVertexElement(0, tessOffset, VET_UInt, 6, tessStride, true));
-  check(tessOffset + 4 == sizeof(TessVertexSpan));
+  check(tessOffset + 4 == sizeof(TessSpokeSpan));
 
   VertexDeclarations[static_cast<int32>(
       EVertexDeclarations::Tessellation)] = PipelineStateCache::
@@ -1805,7 +1805,7 @@ void RenderContextRHIImpl::resizeGradSpanBuffer(size_t sizeInBytes)
   }
 }
 
-void RenderContextRHIImpl::resizeTessVertexSpanBuffer(size_t sizeInBytes)
+void RenderContextRHIImpl::resizeTessSpokeSpanBuffer(size_t sizeInBytes)
 {
   m_tessSpanBuffer.reset();
   if (sizeInBytes != 0)
@@ -1813,7 +1813,7 @@ void RenderContextRHIImpl::resizeTessVertexSpanBuffer(size_t sizeInBytes)
     m_tessSpanBuffer = std::make_unique<BufferRingRHIImpl>(
         EBufferUsageFlags::VertexBuffer,
         sizeInBytes,
-        sizeof(TessVertexSpan));
+        sizeof(TessSpokeSpan));
   }
 }
 
@@ -1878,7 +1878,7 @@ void* RenderContextRHIImpl::mapGradSpanBuffer(size_t mapSizeInBytes)
   return m_gradSpanBuffer->mapBuffer(mapSizeInBytes);
 }
 
-void* RenderContextRHIImpl::mapTessVertexSpanBuffer(size_t mapSizeInBytes)
+void* RenderContextRHIImpl::mapTessSpokeSpanBuffer(size_t mapSizeInBytes)
 {
   return m_tessSpanBuffer->mapBuffer(mapSizeInBytes);
 }
@@ -1911,7 +1911,7 @@ void RenderContextRHIImpl::unmapGradSpanBuffer(size_t mapSizeInBytes)
   m_gradSpanBuffer->unmapAndSubmitBuffer();
 }
 
-void RenderContextRHIImpl::unmapTessVertexSpanBuffer(size_t mapSizeInBytes)
+void RenderContextRHIImpl::unmapTessSpokeSpanBuffer(size_t mapSizeInBytes)
 {
   m_tessSpanBuffer->unmapAndSubmitBuffer();
 }
@@ -1964,11 +1964,11 @@ void RenderContextRHIImpl::resizeGradientTexture(
   m_gradientTexture.UpdateTexture(RDGDesc, TEXT("rive.GradientTexture"));
 }
 
-void RenderContextRHIImpl::resizeTessellationStorage(uint32_t vertexCount)
+void RenderContextRHIImpl::resizeTessellationStorage(uint32_t spokeCount)
 {
-  check(vertexCount % rive::gpu::kTessTextureWidth == 0);
+  check(spokeCount % rive::gpu::kTessTextureWidth == 0);
   uint32_t width = rive::gpu::kTessTextureWidth;
-  uint32_t height = vertexCount / rive::gpu::kTessTextureWidth;
+  uint32_t height = spokeCount / rive::gpu::kTessTextureWidth;
   check(IsInRenderingThread());
 
   height = std::max(1u, height);
@@ -2396,7 +2396,7 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
           desc.gradSpanCount);
     }
 
-    if (desc.tessVertexSpanCount > 0)
+    if (desc.tessSpokeSpanCount > 0)
     {
       RDG_EVENT_SCOPE_STAT(GraphBuilder, STAT_RiveFlush_RiveTess, "RiveTess");
       m_tesselationTexture.Sync(GraphBuilder, &tesselationTexture, &tessSRV);
@@ -2409,7 +2409,7 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
 
       auto tessSpanBuffer = m_tessSpanBuffer->Sync(
           CommandList,
-          desc.firstTessVertexSpan * sizeof(TessVertexSpan));
+          desc.firstTessSpokeSpan * sizeof(TessSpokeSpan));
 
       auto TessPassParams = GraphBuilder.AllocParameters<
           FRiveTesselationPassParameters>();
@@ -2430,7 +2430,7 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
           tessSpanBuffer,
           m_tessSpanIndexBuffer,
           {{0, 0}, {kTessTextureWidth, desc.tessDataHeight}},
-          desc.tessVertexSpanCount,
+          desc.tessSpokeSpanCount,
           TessPassParams);
     }
 
@@ -2476,7 +2476,7 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
         PassParams->PS.gaussianIntegralSampler = m_gaussianIntegralSampler;
 
         PassParams->VS.baseInstance = desc.featherAtlasFillBatches[i].basePatch;
-        PassParams->VS.GLSL_tessVertexTexture_raw = tesselationTexture;
+        PassParams->VS.GLSL_tessSpokeTexture_raw = tesselationTexture;
         PassParams->VS.GLSL_pathBuffer_raw = pathSRV;
         PassParams->VS.GLSL_contourBuffer_raw = contourSRV;
 
@@ -2509,7 +2509,7 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
 
         PassParams->VS.baseInstance = desc.featherAtlasStrokeBatches[i]
                                           .basePatch;
-        PassParams->VS.GLSL_tessVertexTexture_raw = tesselationTexture;
+        PassParams->VS.GLSL_tessSpokeTexture_raw = tesselationTexture;
         PassParams->VS.GLSL_pathBuffer_raw = pathSRV;
         PassParams->VS.GLSL_contourBuffer_raw = contourSRV;
 
@@ -2788,7 +2788,7 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
         PassParameters->PS.GLSL_gradTexture_raw = gradiantTexture;
         PassParameters->PS.GLSL_imageTexture_raw = m_placeholderTexture;
 
-        PassParameters->VS.GLSL_tessVertexTexture_raw = tesselationTexture;
+        PassParameters->VS.GLSL_tessSpokeTexture_raw = tesselationTexture;
         PassParameters->VS.GLSL_pathBuffer_raw = pathSRV;
         PassParameters->VS.GLSL_contourBuffer_raw = contourSRV;
         PassParameters->VS.GLSL_virtualPatchBuffer_raw = virtualPatchSRV;
@@ -3373,7 +3373,7 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
                                                ->asRDGTexture(GraphBuilder)
                                          : placeholderTexture;
 
-        PassParameters->VS.GLSL_tessVertexTexture_raw = tesselationTexture;
+        PassParameters->VS.GLSL_tessSpokeTexture_raw = tesselationTexture;
         PassParameters->VS.GLSL_pathBuffer_raw = pathSRV;
         PassParameters->VS.GLSL_contourBuffer_raw = contourSRV;
         PassParameters->VS
@@ -3609,7 +3609,7 @@ void RenderContextRHIImpl::flush(const FlushDescriptor& desc)
         PassParameters->PS.scratchColorBuffer = scratchUAV;
         PassParameters->PS.GLSL_imageTexture_raw = placeholderTexture;
 
-        PassParameters->VS.GLSL_tessVertexTexture_raw = tesselationTexture;
+        PassParameters->VS.GLSL_tessSpokeTexture_raw = tesselationTexture;
         PassParameters->VS.GLSL_pathBuffer_raw = pathSRV;
         PassParameters->VS.GLSL_contourBuffer_raw = contourSRV;
         PassParameters->VS

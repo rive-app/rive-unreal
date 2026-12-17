@@ -484,7 +484,7 @@ public:
       size_t sizeInBytes,
       rive::gpu::StorageBufferStructure) override;
   virtual void resizeGradSpanBuffer(size_t sizeInBytes) override;
-  virtual void resizeTessVertexSpanBuffer(size_t sizeInBytes) override;
+  virtual void resizeTessSpokeSpanBuffer(size_t sizeInBytes) override;
   virtual void resizeTriangleVertexBuffer(size_t sizeInBytes) override;
   virtual void resizeImageRectInstanceBuffer(size_t sizeInBytes) override;
   virtual void resizeImageMeshInstanceBuffer(size_t sizeInBytes) override;
@@ -494,7 +494,7 @@ public:
   virtual void* mapContourBuffer(size_t mapSizeInBytes) override;
   virtual void* mapVirtualPatchBuffer(size_t mapSizeInBytes) override;
   virtual void* mapGradSpanBuffer(size_t mapSizeInBytes) override;
-  virtual void* mapTessVertexSpanBuffer(size_t mapSizeInBytes) override;
+  virtual void* mapTessSpokeSpanBuffer(size_t mapSizeInBytes) override;
   virtual void* mapTriangleVertexBuffer(size_t mapSizeInBytes) override;
   virtual void* mapImageRectInstanceBuffer(size_t mapSizeInBytes) override;
   virtual void* mapImageMeshInstanceBuffer(size_t mapSizeInBytes) override;
@@ -504,7 +504,7 @@ public:
   virtual void unmapContourBuffer(size_t unmapSizeInBytes) override;
   virtual void unmapVirtualPatchBuffer(size_t unmapSizeInBytes) override;
   virtual void unmapGradSpanBuffer(size_t unmapSizeInBytes) override;
-  virtual void unmapTessVertexSpanBuffer(size_t unmapSizeInBytes) override;
+  virtual void unmapTessSpokeSpanBuffer(size_t unmapSizeInBytes) override;
   virtual void unmapTriangleVertexBuffer(size_t unmapSizeInBytes) override;
   virtual void unmapImageRectInstanceBuffer(size_t unmapSizeInBytes) override;
   virtual void unmapImageMeshInstanceBuffer(size_t unmapSizeInBytes) override;
@@ -514,7 +514,7 @@ public:
       rive::RenderBufferFlags,
       size_t) override;
   virtual void resizeGradientTexture(uint32_t width, uint32_t height) override;
-  virtual void resizeTessellationStorage(uint32_t vertexCount) override;
+  virtual void resizeTessellationStorage(uint32_t spokeCount) override;
   virtual void resizeFeatherAtlasTexture(uint32_t width, uint32_t height)
       override;
 

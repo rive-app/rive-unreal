@@ -206,7 +206,7 @@ SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FFlushUniforms, GLSL_FlushUniforms_raw)
 SHADER_PARAMETER_RDG_TEXTURE(
     Texture2DArray<float>,
     GLSL_gaussianIntegralTexture_raw)
-SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint4>, GLSL_tessVertexTexture_raw)
+SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint4>, GLSL_tessSpokeTexture_raw)
 SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, GLSL_pathBuffer_raw)
 SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, GLSL_contourBuffer_raw)
 SHADER_PARAMETER_SAMPLER(SamplerState, gaussianIntegralSampler)
@@ -241,7 +241,7 @@ SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FFlushUniforms, GLSL_FlushUniforms_raw)
 SHADER_PARAMETER_RDG_TEXTURE(
     Texture2DArray<float>,
     GLSL_gaussianIntegralTexture_raw)
-SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint4>, GLSL_tessVertexTexture_raw)
+SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint4>, GLSL_tessSpokeTexture_raw)
 SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, GLSL_pathBuffer_raw)
 SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, GLSL_contourBuffer_raw)
 SHADER_PARAMETER_RDG_BUFFER_SRV(
