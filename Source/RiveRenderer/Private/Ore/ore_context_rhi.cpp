@@ -923,6 +923,8 @@ std::unique_ptr<rive::ore::RenderPass> OreContextRHI::beginRenderPass(
     std::string* outError)
 {
   check(IsInRenderingThread());
+  if (refusesDepthSlice(desc, outError))
+    return nullptr;
 
   FRHICommandList& RHICmdList = getCommandList();
 
