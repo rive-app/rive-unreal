@@ -162,6 +162,7 @@ public class RiveLibrary : ModuleRules
 	            detail.GetLibPath("rive_yoga"),
                 detail.GetLibPath("rive"),
 	        });
+            ExternalDependencies.Add(detail.GetLibPath("rive"));
 
             // You don't have to build with scripting enabled.
             // This checks for the library to be in the folder
@@ -171,10 +172,8 @@ public class RiveLibrary : ModuleRules
             var luauPath = Target.IsInPlatformGroup(UnrealPlatformGroup.Linux)
                 ? Path.Combine(detail.LibDirectory, "libluau_vm" + libSuffix + ".a")
                 : detail.GetLibPath("luau_vm");
-            if (File.Exists(luauPath))
-            {
-                PublicAdditionalLibraries.Add(luauPath);
-            }
+            AddScriptingLibrary(luauPath, "WITH_RIVE_SCRIPTING_LUAU=1");
+            AddScriptingLibrary(detail.GetLibPath(Target.Platform.IsInGroup(UnrealPlatformGroup.Windows) ? "rive_wamr" : "wamr"), "WITH_RIVE_SCRIPTING_WASM=1");
 		}
 
 		PublicDefinitions.Add("RIVE_UNREAL");
@@ -194,6 +193,20 @@ public class RiveLibrary : ModuleRules
         if (Directory.Exists(GMPluginsFldr))
         {
             PublicDefinitions.Add("WITH_RIVE_TOOLS=1");
+        }
+    }
+
+    protected void AddScriptingLibrary(string LibraryPath, string Define)
+    {
+        if (!File.Exists(LibraryPath))
+        {
+            return;
+        }
+
+        PublicAdditionalLibraries.Add(LibraryPath);
+        if (!PublicDefinitions.Contains(Define))
+        {
+            PublicDefinitions.Add(Define);
         }
     }
 }

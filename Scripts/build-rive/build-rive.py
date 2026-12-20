@@ -1,4 +1,5 @@
 import os
+import re
 import glob
 import shutil
 import argparse
@@ -40,6 +41,7 @@ describes the whole build through the --external_* options.
 
 parser.add_argument("-c", "--clean", action="store_true", default=False, help="Remove generated build output directories before building")
 parser.add_argument("-d", "--disable_scripting", action="store_true", default=False, help="disable scripting")
+parser.add_argument("--scripting_vm", choices=['luau', 'wasm', 'both'], default='both', help="Which scripts the runtime can run: Luau, AnimaScript (wasm, through WAMR), or both")
 parser.add_argument("-p", "--rive_runtime_path", type=str, help="path to rive runtime root folder, if not specified default path is used")
 parser.add_argument("-t", "--build_rive_tests", action='store_true',  default=False, help="If set, gms, goldens and player will be built and copied as well")
 parser.add_argument("-r", "--raw_shaders", action='store_true', default=False, help="If set, --raw_shaders will be passed to the premake file for building")
@@ -118,7 +120,10 @@ targets = [
 ]
 
 if not args.disable_scripting:
-    targets.extend(['luau_vm'])
+    if args.scripting_vm in ('luau', 'both'):
+        targets.append('luau_vm')
+    if args.scripting_vm in ('wasm', 'both'):
+        targets.append('wamr')
 
 test_targets = [
     'gms',
@@ -198,6 +203,7 @@ class CompilePass(object):
             command_args.append("\"--no-lto\"")
         if not args.disable_scripting:
             command_args.append("\"--with_rive_scripting\"")
+            command_args.append(f"\"--scripting_vm={args.scripting_vm}\"")
         if args.with_rive_test_signature:
             # Testing only: accept .riv files signed with the sample keypair
             # (editor exports with RIVE_LOCAL_SIGNING=1). See the runtime's premake5.lua.
@@ -471,6 +477,10 @@ def do_linux(rive_runtime_path, release):
 
     out_dir = os.path.join('..', 'out', 'linux', 'release' if release else 'debug')
     root_dir = os.path.join(rive_runtime_path, 'tests' if should_build_tests else 'renderer' )
+    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
+
+    delete_archives(os.path.join(root_dir, out_dir), ".a")
+    delete_archives(os.path.join(rive_libraries_path, 'Linux'), ".a", release)
 
     # --no-lto: LTO strips the gaussian integral tables, which only Unreal reads.
     # --with-pic: these link into Unreal's .so modules.
@@ -481,8 +491,6 @@ def do_linux(rive_runtime_path, release):
     
     os.chdir(out_dir)
     print_green(f'Built in {os.getcwd()}')
-        
-    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
 
     if not args.no_build:
         print_green('Copying Linux libs')
@@ -621,17 +629,19 @@ def do_android(rive_runtime_path, release):
 
     out_dir = os.path.join('..', 'out', 'android', 'release' if release else 'debug')
     root_dir = os.path.join(rive_runtime_path, 'tests' if should_build_tests else 'renderer' )
+    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
+
+    delete_archives(os.path.join(root_dir, out_dir), ".a")
+    delete_archives(os.path.join(rive_libraries_path, 'Android'), ".a", release)
 
     # arch=arm64 is chosen for you in build_rive.sh because type is android
     android_pass = CompilePass(rive_runtime_path, root_dir, out_dir, release, "android", targets + test_targets if should_build_tests else targets, android_api="31")
     if not android_pass.try_build():
         print_red("Exiting due to errors...")
         return False
-    
+
     os.chdir(out_dir)
     print_green(f'Built in {os.getcwd()}')
-        
-    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
 
     if not args.no_build:
         print_green('Copying Android libs')
@@ -651,7 +661,11 @@ def do_windows(rive_runtime_path, release):
     out_dir = os.path.join('..', 'out', 'windows', 'release' if release else 'debug')
 
     root_dir = os.path.join(rive_runtime_path, 'tests' if should_build_tests else 'renderer' )
-    
+    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
+
+    delete_archives(os.path.join(root_dir, out_dir), ".lib")
+    delete_archives(os.path.join(rive_libraries_path, 'Win64'), ".lib", release)
+
     windows_pass = CompilePass(rive_runtime_path, root_dir, out_dir, release, "", targets + test_targets if should_build_tests else targets, os="windows")
     if not windows_pass.try_build():
         print_red("Exiting due to errors...")
@@ -659,8 +673,6 @@ def do_windows(rive_runtime_path, release):
     os.chdir(out_dir)
     print_green(f'Built in {os.getcwd()}')
     # end build
-
-    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
 
     if not args.no_build:
         print_green('Copying Windows')
@@ -679,6 +691,11 @@ def do_ios(rive_runtime_path, release):
 
     root_dir = os.path.join(rive_runtime_path, 'tests' if should_build_tests else 'renderer' )
     build_dirs = {}
+    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
+
+    delete_archives(os.path.join(root_dir, '..', 'out', 'ios', 'release' if release else 'debug'), ".a")
+    delete_archives(os.path.join(root_dir, '..', 'out', 'ios_sim', 'release' if release else 'debug'), ".a")
+    delete_archives(os.path.join(rive_libraries_path, 'IOS'), ".a", release)
 
     print_green('Building iOS')
     out_dir = os.path.join('..', 'out', 'ios', 'release' if release else 'debug')
@@ -716,8 +733,6 @@ def do_ios(rive_runtime_path, release):
     os.chdir(rive_runtime_path)
     print_green(f'Built in {build_dirs}')
 
-    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
-
     if not args.no_build:
         print_green('Copying iOS and iOS simulator')
         copy_files(build_dirs['ios'], os.path.join(rive_libraries_path, 'IOS'), ".a", release)
@@ -748,9 +763,16 @@ def do_mac(rive_runtime_path, release):
     # else:
 
 
+    root_dir = os.path.join(rive_runtime_path, 'tests' if should_build_tests else 'renderer' )
+    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
+
+    delete_archives(os.path.join(root_dir, '..', 'out', 'mac', 'x64', 'release' if release else 'debug'), ".a")
+    delete_archives(os.path.join(root_dir, '..', 'out', 'mac', 'arm64', 'release' if release else 'debug'), ".a")
+    delete_archives(os.path.join(rive_libraries_path, 'Mac', 'Intel'), ".a", release)
+    delete_archives(os.path.join(rive_libraries_path, 'Mac', 'Mac'), ".a", release)
+
     print_green('Building macOS x64')
     out_dir = os.path.join('..', 'out', 'mac', 'x64', 'release' if release else 'debug')
-    root_dir = os.path.join(rive_runtime_path, 'tests' if should_build_tests else 'renderer' )
     x64_pass = CompilePass(rive_runtime_path, root_dir, out_dir, release, "", targets + test_targets if should_build_tests else targets, os="macosx", arch="x64")
     if not x64_pass.try_build():
         print_red("Exiting due to errors...")
@@ -770,8 +792,6 @@ def do_mac(rive_runtime_path, release):
 
     os.chdir(rive_runtime_path)
     print_green(f'Built in {build_dirs}')
-
-    rive_libraries_path = os.path.join(script_directory, '..', '..', 'Source', 'ThirdParty', 'RiveLibrary', 'Libraries')
 
     if not args.no_build:
         print_green('Copying macOS x64')
@@ -820,6 +840,20 @@ def copy_files(src, dst, extension, is_release, should_rename = True, files_to_c
         dest_path = os.path.join(dst, file_name if is_release else file_name.replace(extension, f'_d{extension}'))
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         shutil.copy2(src_path, dest_path)
+
+def delete_archives(directory, extension, is_release=None):
+    if args.no_build or not os.path.isdir(directory):
+        return
+
+    debug_pattern = re.compile(r'_d(\.sim)?' + re.escape(extension) + '$')
+    for file_name in os.listdir(directory):
+        if not file_name.endswith(extension):
+            continue
+        if is_release is not None and bool(debug_pattern.search(file_name)) == is_release:
+            continue
+        path = os.path.join(directory, file_name)
+        print(f"Removing {path}")
+        os.remove(path)
 
 def remove_readonly(func, path, exc_info):
     os.chmod(path, stat.S_IWRITE)
