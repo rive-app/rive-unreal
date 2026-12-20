@@ -115,7 +115,7 @@ rive::rcp<rive::ore::Buffer> OreContextRHI::makeBuffer(
   }
   if (desc.immutable && desc.data == nullptr)
   {
-    setLastError("makeBuffer: immutable=true requires `data` (the buffer is "
+    setLastError("GPUBuffer.new: immutable=true requires `data` (the buffer is "
                  "GPU-only after creation)");
     return nullptr;
   }
@@ -451,7 +451,7 @@ rive::rcp<rive::ore::BindGroupLayout> OreContextRHI::makeBindGroupLayout(
   if (desc.groupIndex >= rive::ore::kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroupLayout: groupIndex %u out of range [0, %u)",
+        "GPUBindGroupLayout: groupIndex %u out of range [0, %u)",
         desc.groupIndex,
         rive::ore::kMaxBindGroups);
     return nullptr;
@@ -467,7 +467,7 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
   check(IsInRenderingThread());
   if (desc.layout == nullptr)
   {
-    setLastError("makeBindGroup: BindGroupDesc::layout is null");
+    setLastError("GPUBindGroup.new: BindGroupDesc::layout is null");
     return nullptr;
   }
   if (std::string err; !rive::ore::validateBindGroupDesc(
@@ -478,7 +478,7 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
           false,
           m_features.maxUniformBufferSize))
   {
-    setLastError("makeBindGroup: %s", err.c_str());
+    setLastError("GPUBindGroup.new: %s", err.c_str());
     return nullptr;
   }
   rive::ore::BindGroupLayout* layout = desc.layout;
@@ -486,7 +486,7 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
   if (groupIndex >= rive::ore::kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroup: layout->groupIndex %u out of range",
+        "GPUBindGroup.new: layout->groupIndex %u out of range",
         groupIndex);
     return nullptr;
   }
@@ -508,7 +508,7 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
     if (le == nullptr)
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) not declared "
+          "GPUBindGroup.new: (group=%u, binding=%u) not declared "
           "in BindGroupLayout",
           groupIndex,
           binding);
@@ -524,7 +524,7 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
     if (!kindOK)
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) layout kind "
+          "GPUBindGroup.new: (group=%u, binding=%u) layout kind "
           "mismatch",
           groupIndex,
           binding);
@@ -542,7 +542,7 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
         *outFS == rive::ore::BindingMap::kAbsent)
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) layout has "
+          "GPUBindGroup.new: (group=%u, binding=%u) layout has "
           "no resolved native slot — call "
           "makeLayoutFromShader",
           groupIndex,
@@ -666,7 +666,7 @@ rive::rcp<rive::ore::Pipeline> OreContextRHI::makePipeline(
       if (outError)
         *outError = err;
       else
-        setLastError("makePipeline: %s", err.c_str());
+        setLastError("GPUPipeline.new: %s", err.c_str());
       return nullptr;
     }
   }
