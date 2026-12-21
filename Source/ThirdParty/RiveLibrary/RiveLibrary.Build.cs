@@ -174,6 +174,13 @@ public class RiveLibrary : ModuleRules
                 : detail.GetLibPath("luau_vm");
             AddScriptingLibrary(luauPath, "WITH_RIVE_SCRIPTING_LUAU=1");
             AddScriptingLibrary(detail.GetLibPath(Target.Platform.IsInGroup(UnrealPlatformGroup.Windows) ? "rive_wamr" : "wamr"), "WITH_RIVE_SCRIPTING_WASM=1");
+
+            // Platforms that build their own libraries may leave Opus out.
+            var opusPath = detail.GetLibPath("rive_opus");
+            if (File.Exists(opusPath))
+            {
+                PublicAdditionalLibraries.Add(opusPath);
+            }
 		}
 
 		PublicDefinitions.Add("RIVE_UNREAL");

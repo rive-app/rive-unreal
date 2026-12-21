@@ -29,5 +29,6 @@ public:
 
   inline const static TArray<FString> FontExtensions = {"ttf", "otf"};
   inline const static TArray<FString> ImageExtensions = {"png"};
-  inline const static TArray<FString> AudioExtensions = {"wav", "mp3", "flac"};
+  inline const static TArray<FString> AudioExtensions =
+      {"wav", "mp3", "flac", "opus"};
 };

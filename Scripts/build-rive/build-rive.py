@@ -112,6 +112,7 @@ targets = [
     'rive_pls_renderer',
     'rive_sheenbidi',
     'miniaudio',
+    'rive_opus',
     'rive_yoga',
     'libpng',
     'libjpeg',
@@ -180,6 +181,7 @@ class CompilePass(object):
             build_script = f"{build_script} nobuild "
             
         DEFAULT_ARGS = ["\"--with_rive_audio=external\"",
+                        "\"--with_rive_opus\"",
                         "\"--for_unreal\"",
                         "\"--no_gl\"",
                         "\"--cpp20\"",
