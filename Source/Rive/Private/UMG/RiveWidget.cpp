@@ -71,6 +71,23 @@ FReply URiveWidget::NativeOnMouseButtonDown(
     const FPointerEvent& InMouseEvent)
 {
   Super::NativeOnMouseButtonDown(InGeometry, InMouseEvent);
+  return PressArtboard(InGeometry, InMouseEvent);
+}
+
+FReply URiveWidget::NativeOnMouseButtonDoubleClick(
+    const FGeometry& InGeometry,
+    const FPointerEvent& InMouseEvent)
+{
+  // Double clicks are the state machine's to recognise, so the artboard gets
+  // an ordinary press.
+  Super::NativeOnMouseButtonDoubleClick(InGeometry, InMouseEvent);
+  return PressArtboard(InGeometry, InMouseEvent);
+}
+
+FReply URiveWidget::PressArtboard(
+    const FGeometry& InGeometry,
+    const FPointerEvent& InMouseEvent)
+{
   ERivePointerButton Button = ERivePointerButton::Primary;
   if (!RiveKeyToPointerButton(InMouseEvent.GetEffectingButton(), Button))
   {

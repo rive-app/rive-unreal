@@ -31,10 +31,9 @@ class RIVE_API URiveWidget : public UUserWidget
 public:
   URiveWidget(const FObjectInitializer& ObjectInitializer);
 
-private:
+protected:
   virtual ~URiveWidget() override;
 
-protected:
   //~ BEGIN : UWidget Interface
 
 #if WITH_EDITOR
@@ -48,6 +47,11 @@ protected:
       const FGeometry& InGeometry,
       const FPointerEvent& InMouseEvent) override;
   virtual FReply NativeOnMouseButtonUp(
+      const FGeometry& InGeometry,
+      const FPointerEvent& InMouseEvent) override;
+  // Slate sends the second press of a double click here instead of to
+  // NativeOnMouseButtonDown; the artboard needs it as a press.
+  virtual FReply NativeOnMouseButtonDoubleClick(
       const FGeometry& InGeometry,
       const FPointerEvent& InMouseEvent) override;
   virtual FReply NativeOnMouseMove(
@@ -124,6 +128,11 @@ public:
 #endif
 private:
   void Setup();
+
+  // Sends a press to the artboard, from a button down or a double click.
+  FReply PressArtboard(
+      const FGeometry& InGeometry,
+      const FPointerEvent& InMouseEvent);
 
   // Gives a newly set artboard its entry focus when the widget already holds
   // Slate focus, as NativeOnFocusReceived would have.
