@@ -1298,6 +1298,10 @@ RenderContextRHIImpl::RenderContextRHIImpl(
 #endif
 #endif
 
+  // TODO: Some RHIs make PF_DepthStencil a 32-bit float depth buffer, which
+  // the Unreal shaders don't pack for yet. Assume 24-bit unorm for now.
+  m_platformFeatures.depthBufferIsFloat32 = false;
+
 #if WITH_EDITOR
   m_originalPlatformFeatures = m_platformFeatures;
 #endif
