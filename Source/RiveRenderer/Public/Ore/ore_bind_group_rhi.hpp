@@ -25,16 +25,14 @@ class OreBufferRHI;
 class OreBindGroupRHI : public LITE_RTTI_OVERRIDE(BindGroup, OreBindGroupRHI)
 {
 public:
-  // UE's RHI binds loose resources per-stage by register slot — the same
-  // model as D3D11's independent VS / PS namespaces — so each binding
-  // carries the native slot pre-resolved for each stage at makeBindGroup
-  // time. kAbsent means the resource is not visible to that stage.
+  // UE's RHI binds loose resources per-stage by register slot, the same
+  // model as D3D11's independent VS / PS namespaces. The registers are the
+  // bound pipeline's, so each binding keeps its WGSL @binding and the pass
+  // resolves it at the draw.
   struct RHIUBOBinding
   {
     OreBufferRHI* buffer = nullptr; // raw ptr; m_retainedBuffers keeps it alive
-    uint32_t binding = 0;           // WGSL @binding, for sort
-    uint16_t vsSlot = BindingMap::kAbsent;
-    uint16_t fsSlot = BindingMap::kAbsent;
+    uint32_t binding = 0;
     uint32_t offset = 0;
     uint32_t size = 0;
     bool hasDynamicOffset = false;
@@ -46,14 +44,12 @@ public:
     // rhiTexture directly in that case.
     FRHIShaderResourceView* srv = nullptr;
     FRHITexture* rhiTexture = nullptr;
-    uint16_t vsSlot = BindingMap::kAbsent;
-    uint16_t fsSlot = BindingMap::kAbsent;
+    uint32_t binding = 0;
   };
   struct RHISamplerBinding
   {
     FRHISamplerState* rhiSampler = nullptr;
-    uint16_t vsSlot = BindingMap::kAbsent;
-    uint16_t fsSlot = BindingMap::kAbsent;
+    uint32_t binding = 0;
   };
 
   OreBindGroupRHI() = default;

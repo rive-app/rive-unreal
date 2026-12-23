@@ -141,9 +141,13 @@ void OreRenderPassRHI::setPipeline(Pipeline* pipeline)
       0,
       EApplyRendertargetOption::CheckApply,
       true);
-  // Capture this pipeline's per-stage Vulkan slot remaps for setBindGroup.
-  m_vsRemap = &rhi->m_vertexSlotRemap;
-  m_fsRemap = &rhi->m_fragmentSlotRemap;
+  // Registers and slot remaps are each pipeline's own, so groups bound
+  // before it apply again at the next draw.
+  if (m_pipeline.get() != rhi)
+  {
+    unapplyBoundGroups();
+  }
+  m_pipeline = ref_rcp(rhi);
   m_primitiveType = rhi->m_pipelineStateInitializer.PrimitiveType;
 }
 
@@ -265,12 +269,22 @@ void OreRenderPassRHI::setBindGroup(
     const uint32_t* dynamicOffsets,
     uint32_t dynamicOffsetCount)
 {
-  auto* bg = static_cast<OreBindGroupRHI*>(inBg);
-  check(bg != nullptr);
+  check(inBg != nullptr);
   check(groupIndex < kMaxBindGroups);
+  storeBindGroup(groupIndex, inBg, dynamicOffsets, dynamicOffsetCount);
+}
 
-  // Hold a strong reference so the BindGroup stays alive until finish().
-  m_boundGroups[groupIndex] = ref_rcp(bg);
+void OreRenderPassRHI::applyBindGroup(uint32_t groupIndex)
+{
+  auto* bg = static_cast<OreBindGroupRHI*>(m_boundGroups[groupIndex].get());
+  if (!ensureMsgf(
+          m_pipeline != nullptr,
+          TEXT("Ore draw requires a pipeline; call setPipeline first.")))
+  {
+    return;
+  }
+  const uint32_t* dynamicOffsets = m_groupOffsets[groupIndex];
+  const uint32_t dynamicOffsetCount = m_groupOffsetCounts[groupIndex];
 
   // On flat-descriptor RHIs (Vulkan) and bindless RHIs (Metal MSC), bind by
   // the compiler's per-stage reflection (the remap) — it gives the descriptor
@@ -318,7 +332,7 @@ void OreRenderPassRHI::setBindGroup(
       // vertex shader means setPipeline was never called.
       ensureMsgf(
           !bVertex,
-          TEXT("Ore setBindGroup requires a bound vertex "
+          TEXT("Ore applyBindGroup requires a bound vertex "
                "shader; call setPipeline first."));
       continue;
     }
@@ -331,12 +345,18 @@ void OreRenderPassRHI::setBindGroup(
     // (only resources the stage actually uses appear); on Metal MSC it
     // translates register -> bindless root-constant offset the same way. On
     // D3D it's null/empty and resources bind at their raw register slot.
-    const FOreVulkanSlotRemap* Remap = bVertex ? m_vsRemap : m_fsRemap;
+    const FOreVulkanSlotRemap* Remap = bVertex
+                                           ? &m_pipeline->m_vertexSlotRemap
+                                           : &m_pipeline->m_fragmentSlotRemap;
 
     for (int32 i = 0; i < UniformBuffers.Num(); ++i)
     {
       const auto& ubo = bg->m_ubos[i];
-      const uint16 Slot = bVertex ? ubo.vsSlot : ubo.fsSlot;
+      const Pipeline::StageSlots Slots = m_pipeline->slots(
+          groupIndex,
+          ubo.binding,
+          SlotSpace::buffer);
+      const uint16 Slot = bVertex ? Slots.vs : Slots.fs;
       if (Slot == BindingMap::kAbsent || !UniformBuffers[i].IsValid())
       {
         continue;
@@ -353,7 +373,11 @@ void OreRenderPassRHI::setBindGroup(
     }
     for (const auto& tex : bg->m_textures)
     {
-      const uint16 Slot = bVertex ? tex.vsSlot : tex.fsSlot;
+      const Pipeline::StageSlots Slots = m_pipeline->slots(
+          groupIndex,
+          tex.binding,
+          SlotSpace::texture);
+      const uint16 Slot = bVertex ? Slots.vs : Slots.fs;
       if (Slot == BindingMap::kAbsent)
       {
         continue;
@@ -402,7 +426,11 @@ void OreRenderPassRHI::setBindGroup(
     }
     for (const auto& samp : bg->m_samplers)
     {
-      const uint16 Slot = bVertex ? samp.vsSlot : samp.fsSlot;
+      const Pipeline::StageSlots Slots = m_pipeline->slots(
+          groupIndex,
+          samp.binding,
+          SlotSpace::sampler);
+      const uint16 Slot = bVertex ? Slots.vs : Slots.fs;
       if (Slot == BindingMap::kAbsent)
       {
         continue;
@@ -537,6 +565,7 @@ void OreRenderPassRHI::draw(
     uint32_t firstVertex,
     uint32_t firstInstance)
 {
+  flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
   if (firstInstance != 0)
   {
     RHICmdList.DrawIndexedPrimitive(
@@ -565,6 +594,7 @@ void OreRenderPassRHI::drawIndexed(
   check(m_indexBuffer);
   auto* rhi = lite_rtti_cast<OreBufferRHI*>(m_indexBuffer.get());
   check(rhi && rhi->m_buffer);
+  flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
 
   const uint32 IndexSize = m_indexFormat == IndexFormat::uint32 ? 4u : 2u;
   FRHIBuffer* IndexBufferRHI = rhi->indexBufferWithStride(

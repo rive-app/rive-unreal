@@ -15,7 +15,7 @@ THIRD_PARTY_INCLUDES_START
 THIRD_PARTY_INCLUDES_END
 
 #include "Ore/ore_bind_group_rhi.hpp"
-#include "Ore/OreSlotRemap.h"
+#include "Ore/ore_pipeline_rhi.hpp"
 
 // Debug toggle: force the Ore backend to single-sample (no MSAA, no resolve) to
 // isolate MSAA/resolve-specific issues from the rest of the draw path. When
@@ -117,10 +117,13 @@ public:
 private:
   uint32 GetPrimitiveCount(uint32 vertexCount) const;
 
+  // Binds a stored group at the bound pipeline's registers, ahead of a draw.
+  void applyBindGroup(uint32_t groupIndex);
+
   // Snapshots the UBO's bound slice (static offset + resolved dynamic
   // offset) out of the buffer's CPU shadow into a single-draw uniform
   // buffer. UE has no offset-carrying uniform-buffer bind, so each
-  // setBindGroup re-creates the slice. Single-draw uniform buffers are
+  // applyBindGroup re-creates the slice. Single-draw uniform buffers are
   // pooled by the RHI, so this is the intended per-draw path.
   FUniformBufferRHIRef ResolveUBO(
       const OreBindGroupRHI::RHIUBOBinding& ubo,
@@ -134,15 +137,8 @@ private:
   // Used to calculate the number of primites to pass to draw commands.
   EPrimitiveType m_primitiveType;
 
-  // Per-stage Vulkan slot remaps of the currently bound pipeline (point into
-  // the OrePipelineRHI; null until setPipeline). Empty on D3D/Metal, so
-  // setBindGroup passes slots straight through there.
-  const FOreVulkanSlotRemap* m_vsRemap = nullptr;
-  const FOreVulkanSlotRemap* m_fsRemap = nullptr;
-
-  // Hold strong references so bound groups (and the resources they
-  // retain) stay alive until finish() — matches the D3D11 backend.
-  rcp<BindGroup> m_boundGroups[kMaxBindGroups];
+  // Its registers and Vulkan slot remaps place every bound group.
+  rcp<OrePipelineRHI> m_pipeline;
 };
 
 } // namespace rive::ore

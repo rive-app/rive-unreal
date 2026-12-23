@@ -15,7 +15,7 @@
 // single sequential array (UBs, then UAVs, then SRVs, then samplers see
 // SpirVShaderCompiler.inl). The shader's reflected ParameterMap gives us each
 // resource's final index; the cook path builds these maps from it (joined to
-// the HLSL register() decorations), and setBindGroup applies them on Vulkan.
+// the HLSL register() decorations), and applyBindGroup applies them on Vulkan.
 struct FOreVulkanSlotRemap
 {
   TMap<uint16, uint16> Texture;

@@ -40,7 +40,7 @@ public:
 
   // Per-stage Vulkan register->bind-index remaps, copied from the shader
   // modules at makePipeline. Empty on D3D/Metal. Consumed by
-  // OreRenderPassRHI::setBindGroup to translate slots before binding.
+  // OreRenderPassRHI::applyBindGroup to translate slots before binding.
   FOreVulkanSlotRemap m_vertexSlotRemap;
   FOreVulkanSlotRemap m_fragmentSlotRemap;
 };

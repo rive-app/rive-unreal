@@ -313,8 +313,12 @@ static bool ParseShaderAsset(
     const FString& AssetName,
     TArray<FParsedOreShader>& OutShaders)
 {
-  // 3 is the hlsl index
-  auto hlslBlob = shaderAsset->findShader(3);
+  // An export from before registers were numbered per entry has only 3.
+  auto hlslBlob = shaderAsset->findShader(rive::ore::kHlslEntriesTarget);
+  if (hlslBlob.empty())
+  {
+    hlslBlob = shaderAsset->findShader(3);
+  }
   if (hlslBlob.empty())
   {
     UE_LOG(
@@ -325,8 +329,8 @@ static bool ParseShaderAsset(
   }
 
   // Binding map is at 12. Parsed here only to validate the sidecar is
-  // well-formed; the per-stage native slots are consumed later by the
-  // backend's makeBindGroup, not during type construction.
+  // well-formed; the per-stage registers are consumed later by the
+  // backend's pipeline, not during type construction.
   auto bindingMapBlob = shaderAsset->findShader(12);
   if (bindingMapBlob.empty())
   {
@@ -642,7 +646,7 @@ static bool HarvestOreShaderBlob(
   // resource's position in the reflected resource table) rather than by HLSL
   // register, so build the register->bind-index remap from this stage's
   // reflection. The remap is built for every platform but only consumed by
-  // those RHIs (see GRHIOreNeedsReflectionSlotRemap / setBindGroup). On
+  // those RHIs (see GRHIOreNeedsReflectionSlotRemap / applyBindGroup). On
   // register-binding RHIs (D3D) it is inert. Building it here, rather
   // than gating on the target platform, keeps the cook free of any
   // platform-specific knowledge.

@@ -12,7 +12,7 @@ namespace rive::ore
 OreBufferRHI::OreBufferRHI(uint32_t size, BufferUsage usage)
     : lite_rtti_override(size, usage)
 {
-  // Uniform / upload buffers keep a CPU shadow so setBindGroup can
+  // Uniform / upload buffers keep a CPU shadow so applyBindGroup can
   // snapshot (offset, size) slices into single-draw uniform buffers.
   // Index buffers keep one so indexBufferWithStride can recreate the RHI
   // buffer when the bound index format's stride differs from the stride it

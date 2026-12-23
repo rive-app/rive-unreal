@@ -284,7 +284,7 @@ rive::rcp<rive::ore::TextureView> OreContextRHI::makeTextureViewImpl(
     // no multisample ETextureDimension) — so the only SRV we could build is
     // a non-multisample one, whose target is incompatible with the
     // underlying multisample texture. Some RHIs reject that mismatch
-    // outright when the view is created. Leave m_srv null; setBindGroup
+    // outright when the view is created. Leave m_srv null; applyBindGroup
     // binds the raw texture if the resource is ever referenced (it isn't,
     // for an MSAA attachment like the depth buffer that triggers this
     // path).
@@ -497,13 +497,10 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
   bindGroup->m_layoutRef = ref_rcp(layout);
   bindGroup->recordBindings(desc);
 
-  // UE's RHI binds loose resources per-stage by register slot, like D3D11's
-  // independent VS / PS namespaces. The allocator's per-stage native slots
-  // are populated on the layout entries by `makeLayoutFromShader`.
-  auto lookupStages = [&](uint32_t binding,
-                          rive::ore::BindingKind expected,
-                          uint16_t* outVS,
-                          uint16_t* outFS) -> bool {
+  // The registers are the bound pipeline's, resolved at the draw, so only
+  // the layout's declaration is checked here.
+  auto declared = [&](uint32_t binding,
+                      rive::ore::BindingKind expected) -> bool {
     const rive::ore::BindGroupLayoutEntry* le = layout->findEntry(binding);
     if (le == nullptr)
     {
@@ -530,25 +527,6 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
           binding);
       return false;
     }
-    *outVS = (le->nativeSlotVS ==
-              rive::ore::BindGroupLayoutEntry::kNativeSlotAbsent)
-                 ? rive::ore::BindingMap::kAbsent
-                 : static_cast<uint16_t>(le->nativeSlotVS);
-    *outFS = (le->nativeSlotFS ==
-              rive::ore::BindGroupLayoutEntry::kNativeSlotAbsent)
-                 ? rive::ore::BindingMap::kAbsent
-                 : static_cast<uint16_t>(le->nativeSlotFS);
-    if (*outVS == rive::ore::BindingMap::kAbsent &&
-        *outFS == rive::ore::BindingMap::kAbsent)
-    {
-      setLastError(
-          "GPUBindGroup.new: (group=%u, binding=%u) layout has "
-          "no resolved native slot — call "
-          "makeLayoutFromShader",
-          groupIndex,
-          binding);
-      return false;
-    }
     return true;
   };
 
@@ -564,11 +542,7 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
     check(buffer);
     binding.buffer = buffer;
     binding.binding = entry.slot;
-    if (!lookupStages(
-            entry.slot,
-            rive::ore::BindingKind::uniformBuffer,
-            &binding.vsSlot,
-            &binding.fsSlot))
+    if (!declared(entry.slot, rive::ore::BindingKind::uniformBuffer))
       continue;
     binding.offset = entry.offset;
     binding.size = (entry.size != 0) ? entry.size
@@ -604,11 +578,8 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
     auto* tex = lite_rtti_cast<rive::ore::OreTextureRHI*>(view->texture());
     check(tex);
     binding.rhiTexture = tex->m_texture;
-    if (!lookupStages(
-            entry.slot,
-            rive::ore::BindingKind::sampledTexture,
-            &binding.vsSlot,
-            &binding.fsSlot))
+    binding.binding = entry.slot;
+    if (!declared(entry.slot, rive::ore::BindingKind::sampledTexture))
       continue;
     bindGroup->m_textures.push_back(binding);
     bindGroup->m_retainedViews.push_back(ref_rcp(entry.view));
@@ -625,11 +596,8 @@ rive::rcp<rive::ore::BindGroup> OreContextRHI::makeBindGroup(
     auto* sampler = lite_rtti_cast<rive::ore::OreSamplerRHI*>(entry.sampler);
     check(sampler);
     binding.rhiSampler = sampler->m_sampler;
-    if (!lookupStages(
-            entry.slot,
-            rive::ore::BindingKind::sampler,
-            &binding.vsSlot,
-            &binding.fsSlot))
+    binding.binding = entry.slot;
+    if (!declared(entry.slot, rive::ore::BindingKind::sampler))
       continue;
     bindGroup->m_samplers.push_back(binding);
     bindGroup->m_retainedSamplers.push_back(ref_rcp(entry.sampler));
@@ -649,11 +617,6 @@ rive::rcp<rive::ore::Pipeline> OreContextRHI::makePipeline(
   {
     std::string err;
     if (!validateLayoutsAgainstBindingMap(
-            pipeline->m_bindingMap,
-            desc.bindGroupLayouts,
-            desc.bindGroupLayoutCount,
-            &err) ||
-        !rive::ore::validateLayoutSlots(
             pipeline->m_bindingMap,
             desc.bindGroupLayouts,
             desc.bindGroupLayoutCount,

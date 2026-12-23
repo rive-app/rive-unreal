@@ -45,7 +45,7 @@ public:
   // usage. UE has no offset-carrying uniform-buffer bind (no
   // VSSetConstantBuffers1 equivalent), so OreRenderPassRHI::ResolveUBO
   // snapshots the bound slice out of this shadow into a single-draw
-  // FRHIUniformBuffer at setBindGroup time. For index buffers it is the
+  // FRHIUniformBuffer at applyBindGroup time. For index buffers it is the
   // data source when indexBufferWithStride has to recreate the RHI buffer.
   std::vector<uint8_t> m_shadow;
 };

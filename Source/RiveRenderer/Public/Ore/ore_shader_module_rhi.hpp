@@ -32,7 +32,7 @@ public:
 
   // Vulkan register->bind-index remap for this stage (empty on D3D/Metal).
   // Copied from the cooked/compiled blob in makeShaderModule; flows into the
-  // pipeline and is applied per-bind in OreRenderPassRHI::setBindGroup.
+  // pipeline and is applied per-bind in OreRenderPassRHI::applyBindGroup.
   FOreVulkanSlotRemap SlotRemap;
 };
 
