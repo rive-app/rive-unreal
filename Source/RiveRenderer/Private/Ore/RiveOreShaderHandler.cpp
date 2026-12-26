@@ -313,7 +313,7 @@ static bool ParseShaderAsset(
     const FString& AssetName,
     TArray<FParsedOreShader>& OutShaders)
 {
-  // An export from before registers were numbered per entry has only 3.
+  // A file whose own numbering fits Direct3D has only 3.
   auto hlslBlob = shaderAsset->findShader(rive::ore::kHlslEntriesTarget);
   if (hlslBlob.empty())
   {
