@@ -616,10 +616,9 @@ rive::rcp<rive::ore::Pipeline> OreContextRHI::makePipeline(
 
   {
     std::string err;
-    if (!validateLayoutsAgainstBindingMap(
+    if (!rive::ore::validatePipelineLayouts(
+            desc,
             pipeline->m_bindingMap,
-            desc.bindGroupLayouts,
-            desc.bindGroupLayoutCount,
             &err) ||
         !rive::ore::validateColorRequiresFragment(
             desc.colorCount,
